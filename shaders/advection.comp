@@ -1,0 +1,47 @@
+#version 450
+
+// Include the common data structures (ParticleBuffer, SimParams, etc.)
+#include "common.glsl"
+
+// Define the workgroup size (256 particles per workgroup)
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    // 1. Get the current particle index from the global invocation ID
+    uint index = gl_GlobalInvocationID.x;
+
+    // (Optional) Prevent out-of-bounds access
+    // if (index >= params.total_particles) return;
+
+    // 2. Fetch the particle's current position and velocity
+    vec3 pos = particles[index].position;
+    vec3 vel = particles[index].velocity;
+
+    // 3. Perform advection using forward Euler integration
+    // Formula: new_position = current_position + (velocity * delta_time)
+    vec3 next_pos = pos + (vel * params.dt);
+
+    // 4. Apply basic boundary conditions (Keep particles inside the grid)
+    // We use a small epsilon (padding) so particles don't get stuck exactly on the edge
+    float epsilon = 0.001;
+    
+    // Calculate the physical limits of the simulation box
+    vec3 min_bounds = vec3(epsilon);
+    vec3 max_bounds = vec3(
+        float(params.grid_size_x) * params.grid_spacing - epsilon,
+        float(params.grid_size_y) * params.grid_spacing - epsilon,
+        float(params.grid_size_z) * params.grid_spacing - epsilon
+    );
+
+    // Clamp the position to ensure it stays within the min and max bounds
+    next_pos = clamp(next_pos, min_bounds, max_bounds);
+
+    // 5. Handle wall collisions (Zero out velocity if it hits the boundary)
+    if (next_pos.x <= min_bounds.x || next_pos.x >= max_bounds.x) vel.x = 0.0;
+    if (next_pos.y <= min_bounds.y || next_pos.y >= max_bounds.y) vel.y = 0.0;
+    if (next_pos.z <= min_bounds.z || next_pos.z >= max_bounds.z) vel.z = 0.0;
+
+    // 6. Write the updated position and velocity back to the global buffer
+    particles[index].position = next_pos;
+    particles[index].velocity = vel;
+}

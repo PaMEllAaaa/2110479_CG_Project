@@ -1,0 +1,45 @@
+#version 450
+
+// Include the common data structures (using Plan A: vec3 for grid_velocities)
+#include "common.glsl"
+
+// Define the workgroup size (256 particles per workgroup)
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Helper function to map 3D grid coordinates to a 1D index
+int getGridIndex(ivec3 cell) {
+    return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
+}
+
+void main() {
+    // 1. Get the current particle index from the global invocation ID
+    uint index = gl_GlobalInvocationID.x;
+
+    // (Optional) Prevent out-of-bounds access if total_particles is passed in UBO
+    // if (index >= params.total_particles) return;
+
+    // 2. Read the particle's current position
+    vec3 pos = particles[index].position;
+
+    // 3. Find the corresponding grid cell for this particle
+    ivec3 cell = ivec3(pos / params.grid_spacing);
+
+    // 4. Ensure the particle is within the valid grid boundaries
+    if (cell.x >= 0 && cell.x < params.grid_size_x &&
+        cell.y >= 0 && cell.y < params.grid_size_y &&
+        cell.z >= 0 && cell.z < params.grid_size_z) {
+
+        // Get the flattened 1D index for the GridBuffer
+        int gridIndex = getGridIndex(cell);
+
+        // 5. Fetch the updated velocity from the grid
+        // Note: A production FLIP solver usually uses trilinear interpolation 
+        // across 8 neighboring cells. This version uses the nearest cell for simplicity.
+        vec3 grid_vel = grid_velocities[gridIndex];
+
+        // 6. Update the particle's velocity
+        // For a basic PIC (Particle-In-Cell) update, we just overwrite the velocity.
+        // A full FLIP update would blend this with the particle's previous velocity.
+        particles[index].velocity = grid_vel;
+    }
+}

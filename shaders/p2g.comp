@@ -1,0 +1,57 @@
+#version 450
+#define USE_FLOAT_ATOMIC
+
+// enable Extension for Float Atomic Add (if any)
+#extension GL_EXT_shader_atomic_float : enable
+
+// In case Build (e.g. glslang) support include file
+// If not suppport, bring 3 structs from common.glsl here
+#include "common.glsl"
+
+// Set Workgroup size (processing 256 particles/group)
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Function for coordinate transformation from 3D coordinate into 1D Index in SSBO (backup plan: Flattened 1D SSBO)
+int getGridIndex(ivec3 cell) {
+    return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
+}
+
+void main() {
+    // 1. Index of current particle
+    uint index = gl_GlobalInvocationID.x;
+
+    // if (index >= params.total_particles) return;
+
+    // 2. Position and Velocity of current particle
+    vec3 pos = particles[index].position;
+    vec3 vel = particles[index].velocity;
+
+    // 3. Find Grid position where this particle belongs
+    ivec3 cell = ivec3(pos / params.grid_spacing);
+    
+    // Check that the particle stays in Grid boundary
+    if (cell.x >= 0 && cell.x < params.grid_size_x &&
+        cell.y >= 0 && cell.y < params.grid_size_y &&
+        cell.z >= 0 && cell.z < params.grid_size_z) {
+        
+        int gridIndex = getGridIndex(cell);
+
+        // 4. Distribute the speed in Grid (Scatter)
+#ifdef USE_FLOAT_ATOMIC
+        // plan A: normal Float Atomic (GPU support and extention enable)
+        atomicAdd(grid_velocities[gridIndex].x, vel.x);
+        atomicAdd(grid_velocities[gridIndex].y, vel.y);
+        atomicAdd(grid_velocities[gridIndex].z, vel.z);
+#else
+        // plan B: Fixed-point scaling convert Float into Integer by multiplying 10^6
+        // Remark: In GridBuffer use uint grid_velocities[] instead of vec3
+        uint scaled_vx = floatBitsToUint(vel.x * 1000000.0);
+        uint scaled_vy = floatBitsToUint(vel.y * 1000000.0);
+        uint scaled_vz = floatBitsToUint(vel.z * 1000000.0);
+        
+        atomicAdd(grid_velocities_x[gridIndex], scaled_vx);
+        atomicAdd(grid_velocities_y[gridIndex], scaled_vy);
+        atomicAdd(grid_velocities_z[gridIndex], scaled_vz);
+#endif
+    }
+}
