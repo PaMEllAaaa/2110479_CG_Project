@@ -8,11 +8,31 @@ add_executable(cg_fluid_headless
     src/main.cpp
 )
 
-# Builds the small Windows point-cloud preview as a separate, dependency-free target.
+# Builds the Windows point-cloud renderer using Vulkan dynamic rendering.
 if(WIN32)
     add_executable(cg_particle_preview src/particle_preview.cpp)
     target_compile_features(cg_particle_preview PRIVATE cxx_std_20)
-    target_link_libraries(cg_particle_preview PRIVATE user32 gdi32)
+    target_link_libraries(cg_particle_preview PRIVATE Vulkan::Vulkan user32)
+    set(CG_POINT_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.vert.spv")
+    set(CG_POINT_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.frag.spv")
+    foreach(CG_POINT_STAGE IN ITEMS vert frag)
+        set(CG_POINT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/points.${CG_POINT_STAGE}")
+        set(CG_POINT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.${CG_POINT_STAGE}.spv")
+        add_custom_command(
+            OUTPUT "${CG_POINT_OUTPUT}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+            COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.3
+                    -o "${CG_POINT_OUTPUT}" "${CG_POINT_SOURCE}"
+            DEPENDS "${CG_POINT_SOURCE}"
+            VERBATIM
+        )
+    endforeach()
+    add_custom_target(cg_point_shaders DEPENDS "${CG_POINT_VERTEX_SPV}" "${CG_POINT_FRAGMENT_SPV}")
+    add_dependencies(cg_particle_preview cg_point_shaders)
+    target_compile_definitions(cg_particle_preview PRIVATE
+        CG_POINT_VERTEX_SPV="${CG_POINT_VERTEX_SPV}"
+        CG_POINT_FRAGMENT_SPV="${CG_POINT_FRAGMENT_SPV}"
+    )
     if(MSVC)
         target_compile_options(cg_particle_preview PRIVATE /W4 /permissive-)
     endif()
@@ -75,6 +95,12 @@ foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)
 endforeach()
 add_custom_target(cg_simulation_shaders DEPENDS ${CG_SIMULATION_SHADER_OUTPUTS})
 add_dependencies(cg_fluid_headless cg_simulation_shaders)
+if(WIN32)
+    add_dependencies(cg_particle_preview cg_simulation_shaders)
+    target_compile_definitions(cg_particle_preview PRIVATE
+        CG_PARTICLE_ADVECTION_SPV="${CMAKE_CURRENT_BINARY_DIR}/shaders/particle_advection.comp.spv"
+    )
+endif()
 target_compile_definitions(
     cg_fluid_headless
     PRIVATE
