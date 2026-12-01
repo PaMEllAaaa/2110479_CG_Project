@@ -8,6 +8,16 @@ add_executable(cg_fluid_headless
     src/main.cpp
 )
 
+# Builds the small Windows point-cloud preview as a separate, dependency-free target.
+if(WIN32)
+    add_executable(cg_particle_preview src/particle_preview.cpp)
+    target_compile_features(cg_particle_preview PRIVATE cxx_std_20)
+    target_link_libraries(cg_particle_preview PRIVATE user32 gdi32)
+    if(MSVC)
+        target_compile_options(cg_particle_preview PRIVATE /W4 /permissive-)
+    endif()
+endif()
+
 target_compile_features(cg_fluid_headless PRIVATE cxx_std_20)
 target_link_libraries(cg_fluid_headless PRIVATE Vulkan::Vulkan)
 
@@ -32,9 +42,44 @@ add_custom_command(
 
 add_custom_target(cg_fluid_shaders DEPENDS "${CG_SMOKE_SHADER_OUTPUT}")
 add_dependencies(cg_fluid_headless cg_fluid_shaders)
+
+# Compiles the particle preview pass and the existing FLIP compute passes.
+set(CG_SIMULATION_SHADER_SOURCES
+    shaders/particle_advection.comp
+    shaders/p2g.comp
+    shaders/g2p.comp
+    shaders/advection.comp
+    shaders/divergence.comp
+    shaders/pressure_clear.comp
+    shaders/pressure_jacobi.comp
+    shaders/velocity_projection.comp
+)
+set(CG_SIMULATION_SHADER_OUTPUTS)
+foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)
+    get_filename_component(CG_SHADER_NAME "${CG_SHADER_SOURCE}" NAME)
+    set(CG_SHADER_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${CG_SHADER_NAME}.spv")
+    add_custom_command(
+        OUTPUT "${CG_SHADER_OUTPUT}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+                "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+        COMMAND "${Vulkan_GLSLC_EXECUTABLE}"
+                --target-env=vulkan1.3
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                -o "${CG_SHADER_OUTPUT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/${CG_SHADER_SOURCE}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${CG_SHADER_SOURCE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.glsl"
+        VERBATIM
+    )
+    list(APPEND CG_SIMULATION_SHADER_OUTPUTS "${CG_SHADER_OUTPUT}")
+endforeach()
+add_custom_target(cg_simulation_shaders DEPENDS ${CG_SIMULATION_SHADER_OUTPUTS})
+add_dependencies(cg_fluid_headless cg_simulation_shaders)
 target_compile_definitions(
     cg_fluid_headless
-    PRIVATE CG_SMOKE_SHADER_PATH="${CG_SMOKE_SHADER_OUTPUT}"
+    PRIVATE
+        CG_SMOKE_SHADER_PATH="${CG_SMOKE_SHADER_OUTPUT}"
+        CG_PARTICLE_SHADER_PATH="${CMAKE_CURRENT_BINARY_DIR}/shaders/particle_advection.comp.spv"
 )
 
 if(MSVC)

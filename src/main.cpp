@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -701,6 +703,179 @@ void runDescriptorSetupSmokeTest(const VulkanContext &context) {
   vkDestroyDescriptorPool(context.device(), descriptorPool, nullptr);
 }
 
+// Executes the GPU particle advection pass, validates its result, and times it.
+void runParticleAdvectionCheck(const VulkanContext &context) {
+  constexpr uint32_t particleCount = 50000;
+  constexpr uint32_t simulationSteps = 120;
+  constexpr uint32_t localSize = 256;
+  constexpr float dt = 0.01F;
+  constexpr float gravity = 9.8F;
+  constexpr VkDeviceSize particleBytes =
+      static_cast<VkDeviceSize>(particleCount) * 2U * 4U * sizeof(float);
+
+  struct alignas(16) GpuParticle {
+    std::array<float, 4> position;
+    std::array<float, 4> velocity;
+  };
+  struct SimulationParameters {
+    uint32_t count;
+    float step;
+    float gravity;
+    float padding;
+  };
+
+  StorageBuffer particles(context.physicalDevice(), context.device(),
+                          particleBytes);
+  StorageBuffer parameters(context.physicalDevice(), context.device(),
+                           sizeof(SimulationParameters));
+  auto *initialParticles = static_cast<GpuParticle *>(particles.map());
+  for (uint32_t index = 0; index < particleCount; ++index) {
+    const float x = 0.35F + 0.3F * static_cast<float>(index % 100U) / 99.0F;
+    const float z =
+        0.35F + 0.3F * static_cast<float>((index / 100U) % 100U) / 99.0F;
+    initialParticles[index] = {{x, 0.8F, z, 0.0F}, {0.1F, 0.0F, 0.0F, 0.0F}};
+  }
+  particles.unmap();
+  auto *parameterData = static_cast<SimulationParameters *>(parameters.map());
+  *parameterData = {particleCount, dt, gravity, 0.0F};
+  parameters.unmap();
+
+  std::vector<VkDescriptorSetLayoutBinding> bindings(2);
+  for (uint32_t binding = 0; binding < bindings.size(); ++binding) {
+    bindings[binding].binding = binding;
+    bindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[binding].descriptorCount = 1;
+    bindings[binding].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
+  ComputePipeline pipeline(context.device(), CG_PARTICLE_SHADER_PATH, bindings);
+
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+  VkDescriptorPoolCreateInfo poolInfo{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  poolInfo.maxSets = 1;
+  poolInfo.poolSizeCount = 1;
+  poolInfo.pPoolSizes = &poolSize;
+  VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+  checkVk(vkCreateDescriptorPool(context.device(), &poolInfo, nullptr,
+                                 &descriptorPool),
+          "vkCreateDescriptorPool");
+
+  VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+  try {
+    VkDescriptorSetAllocateInfo allocateInfo{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocateInfo.descriptorPool = descriptorPool;
+    allocateInfo.descriptorSetCount = 1;
+    const VkDescriptorSetLayout layout = pipeline.descriptorSetLayout();
+    allocateInfo.pSetLayouts = &layout;
+    VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+    checkVk(vkAllocateDescriptorSets(context.device(), &allocateInfo,
+                                     &descriptorSet),
+            "vkAllocateDescriptorSets");
+    writeStorageBufferDescriptor(context.device(), descriptorSet, 0,
+                                 particles.handle(), particleBytes);
+    writeStorageBufferDescriptor(context.device(), descriptorSet, 1,
+                                 parameters.handle(),
+                                 sizeof(SimulationParameters));
+
+    VkCommandBufferAllocateInfo commandAllocateInfo{
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandAllocateInfo.commandPool = context.commandPool();
+    commandAllocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandAllocateInfo.commandBufferCount = 1;
+    checkVk(vkAllocateCommandBuffers(context.device(), &commandAllocateInfo,
+                                     &commandBuffer),
+            "vkAllocateCommandBuffers");
+    VkCommandBufferBeginInfo beginInfo{
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    checkVk(vkBeginCommandBuffer(commandBuffer, &beginInfo),
+            "vkBeginCommandBuffer");
+
+    const uint32_t groups = (particleCount + localSize - 1U) / localSize;
+    const auto start = std::chrono::steady_clock::now();
+    for (uint32_t step = 0; step < simulationSteps; ++step) {
+      recordComputeDispatch(commandBuffer, pipeline, descriptorSet, groups);
+      if (step + 1U < simulationSteps) {
+        recordComputeWriteToReadBarrier(commandBuffer);
+      }
+    }
+    recordComputeToHostBarrier(commandBuffer, particles.handle(),
+                               particleBytes);
+    checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+
+    VkCommandBufferSubmitInfo commandSubmitInfo{
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commandSubmitInfo.commandBuffer = commandBuffer;
+    VkSubmitInfo2 submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submitInfo.commandBufferInfoCount = 1;
+    submitInfo.pCommandBufferInfos = &commandSubmitInfo;
+    checkVk(
+        vkQueueSubmit2(context.computeQueue(), 1, &submitInfo, VK_NULL_HANDLE),
+        "vkQueueSubmit2");
+    checkVk(vkQueueWaitIdle(context.computeQueue()), "vkQueueWaitIdle");
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - start)
+                                 .count();
+
+    const auto *result = static_cast<const GpuParticle *>(particles.map());
+    float expectedY = 0.8F;
+    float expectedVy = 0.0F;
+    for (uint32_t step = 0; step < simulationSteps; ++step) {
+      expectedVy -= gravity * dt;
+      expectedY += expectedVy * dt;
+      if (expectedY < 0.0F) {
+        expectedY = 0.0F;
+        expectedVy = std::abs(expectedVy);
+      } else if (expectedY > 1.0F) {
+        expectedY = 1.0F;
+        expectedVy = -std::abs(expectedVy);
+      }
+    }
+    const bool finite = std::isfinite(result[0].position[1]) &&
+                        std::isfinite(result[0].velocity[1]);
+    const float actualY = result[0].position[1];
+    const float actualVy = result[0].velocity[1];
+    const float yError = std::abs(actualY - expectedY);
+    const float velocityError = std::abs(actualVy - expectedVy);
+    const bool bounded = std::all_of(
+        result, result + particleCount, [](const GpuParticle &particle) {
+          return particle.position[0] >= 0.0F && particle.position[0] <= 1.0F &&
+                 particle.position[1] >= 0.0F && particle.position[1] <= 1.0F &&
+                 particle.position[2] >= 0.0F && particle.position[2] <= 1.0F;
+        });
+    particles.unmap();
+    if (!finite || !bounded || yError > 2.0e-4F || velocityError > 2.0e-4F) {
+      throw std::runtime_error("GPU particle advection did not match the CPU "
+                               "reference (position-y " +
+                               std::to_string(actualY) + " vs " +
+                               std::to_string(expectedY) + ", velocity-y " +
+                               std::to_string(actualVy) + " vs " +
+                               std::to_string(expectedVy) + ").");
+    }
+
+    std::cout << "GPU particle advection check: passed (" << particleCount
+              << " particles, " << simulationSteps << " steps)\n"
+              << "CPU-reference max error (sample particle): position-y="
+              << yError << ", velocity-y=" << velocityError << '\n'
+              << "Advection batch: " << elapsedMs << " ms, "
+              << elapsedMs / simulationSteps << " ms/step, "
+              << (static_cast<double>(particleCount) * simulationSteps /
+                  (elapsedMs * 1000.0))
+              << " Mparticles/s\n";
+  } catch (...) {
+    if (commandBuffer != VK_NULL_HANDLE) {
+      vkFreeCommandBuffers(context.device(), context.commandPool(), 1,
+                           &commandBuffer);
+    }
+    vkDestroyDescriptorPool(context.device(), descriptorPool, nullptr);
+    throw;
+  }
+  vkFreeCommandBuffers(context.device(), context.commandPool(), 1,
+                       &commandBuffer);
+  vkDestroyDescriptorPool(context.device(), descriptorPool, nullptr);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -721,6 +896,7 @@ int main(int argc, char **argv) {
   try {
     VulkanContext context(enableValidation);
     runDescriptorSetupSmokeTest(context);
+    runParticleAdvectionCheck(context);
 
     std::cout << "Vulkan 1.3 headless setup ready\n"
               << "Device: " << context.properties().deviceName << '\n'
@@ -735,8 +911,8 @@ int main(int argc, char **argv) {
               << (enableValidation ? "enabled" : "disabled explicitly") << '\n'
               << "Storage buffer, descriptor, compute pipeline, dispatch, "
                  "and readback smoke test: passed (42)\n"
-              << "The smoke shader is separate from the existing simulation "
-                 "shaders.\n";
+              << "The interactive mock preview is built as "
+                 "cg_particle_preview.\n";
     return 0;
   } catch (const std::exception &exception) {
     std::cerr << "Fatal: " << exception.what() << '\n';
