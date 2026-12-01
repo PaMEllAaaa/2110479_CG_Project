@@ -66,6 +66,8 @@ add_dependencies(cg_fluid_headless cg_fluid_shaders)
 # Compiles the particle preview pass and the existing FLIP compute passes.
 set(CG_SIMULATION_SHADER_SOURCES
     shaders/particle_advection.comp
+    shaders/grid_clear.comp
+    shaders/grid_normalize.comp
     shaders/p2g.comp
     shaders/g2p.comp
     shaders/advection.comp
@@ -98,7 +100,7 @@ add_dependencies(cg_fluid_headless cg_simulation_shaders)
 if(WIN32)
     add_dependencies(cg_particle_preview cg_simulation_shaders)
     target_compile_definitions(cg_particle_preview PRIVATE
-        CG_PARTICLE_ADVECTION_SPV="${CMAKE_CURRENT_BINARY_DIR}/shaders/particle_advection.comp.spv"
+        CG_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders"
     )
 endif()
 target_compile_definitions(

@@ -16,7 +16,7 @@ void main() {
     uint index = gl_GlobalInvocationID.x;
 
     // (Optional) Prevent out-of-bounds access if total_particles is passed in UBO
-    // if (index >= params.total_particles) return;
+    if (index >= params.particle_count) return;
 
     // 2. Read the particle's current position
     vec3 pos = particles[index].position;

@@ -11,7 +11,7 @@ void main() {
     uint index = gl_GlobalInvocationID.x;
 
     // (Optional) Prevent out-of-bounds access
-    // if (index >= params.total_particles) return;
+    if (index >= params.particle_count) return;
 
     // 2. Fetch the particle's current position and velocity
     vec3 pos = particles[index].position;

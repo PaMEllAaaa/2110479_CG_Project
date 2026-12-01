@@ -52,7 +52,11 @@ struct Particle {
   std::array<float, 4> position;
   std::array<float, 4> velocity;
 };
-struct SimulationParameters { uint32_t count; float dt; float gravity; float padding; };
+struct SimulationParameters {
+  float dt, gravity, gridSpacing;
+  int32_t gridX, gridY, gridZ;
+  uint32_t frameCount, particleCount;
+};
 
 // Owns the Win32 Vulkan surface, swapchain, dynamic-rendering pipeline, and point buffer.
 class PointRenderer {
@@ -69,16 +73,17 @@ public:
     selectDevice();
     createDevice();
     createSwapchain();
-    createParticleBuffers();
-    createComputePipeline();
+    createSimulationBuffers();
+    createSimulationPipelines();
     createPipeline();
     createCommandsAndSync();
   }
 
   void draw(float dt) {
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
-    *static_cast<SimulationParameters *>(mappedParameters_) =
-        {static_cast<uint32_t>(particleCount_), dt, 9.8F, 0.0F};
+    auto &sim = *static_cast<SimulationParameters *>(mappedParameters_);
+    sim.dt = std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F);
+    sim.frameCount++;
     uint32_t imageIndex = 0;
     VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
                                                imageAvailable_, VK_NULL_HANDLE,
@@ -122,12 +127,32 @@ public:
     parameterDependency.pBufferMemoryBarriers = preComputeBarriers;
     vkCmdPipelineBarrier2(commandBuffer_, &parameterDependency);
 
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline_);
-    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
-                            computePipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
-    vkCmdDispatch(commandBuffer_, static_cast<uint32_t>((particleCount_ + 255) / 256), 1, 1);
+    const uint32_t particleGroups = static_cast<uint32_t>((particleCount_ + 255) / 256);
+    const uint32_t cellGroups = (gridCellCount_ + 255) / 256;
+    dispatchPass(commandBuffer_, passPipelines_[0], particleSet_, cellGroups); // Grid clear
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[1], particleSet_, particleGroups); // P2G
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[2], particleSet_, cellGroups); // Grid normalization
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[3], particleSet_, cellGroups); // Divergence
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups); // Pressure clear
+    computeBarrier(commandBuffer_);
+    for (uint32_t iteration = 0; iteration < pressureIterations_; ++iteration) {
+      const VkDescriptorSet set = (iteration & 1U) ? pressureSetB_ : particleSet_;
+      dispatchPass(commandBuffer_, passPipelines_[5], set, cellGroups);
+      computeBarrier(commandBuffer_);
+    }
+    const VkDescriptorSet finalPressure =
+        (pressureIterations_ & 1U) ? pressureSetB_ : particleSet_;
+    dispatchPass(commandBuffer_, passPipelines_[6], finalPressure, cellGroups); // Projection
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[7], particleSet_, particleGroups); // G2P
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups); // Advection
 
-    // Orders GPU particle writes before the vertex shader reads the same SSBO.
+    // Makes the final particle writes visible to the vertex shader reading the shared SSBO.
     VkMemoryBarrier2 computeToVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     computeToVertex.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     computeToVertex.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
@@ -289,11 +314,20 @@ private:
         vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &canPresent);
         const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
         if ((properties[i].queueFlags & required) == required && canPresent) {
+          uint32_t extensionCount=0;
+          vkEnumerateDeviceExtensionProperties(device,nullptr,&extensionCount,nullptr);
+          std::vector<VkExtensionProperties> extensions(extensionCount);
+          vkEnumerateDeviceExtensionProperties(device,nullptr,&extensionCount,extensions.data());
+          const bool floatAtomicExtension=std::any_of(extensions.begin(),extensions.end(),[](const auto &e){
+            return std::strcmp(e.extensionName,VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)==0;});
+          VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
           VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+          f13.pNext=&atomic;
           VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
           f2.pNext = &f13;
           vkGetPhysicalDeviceFeatures2(device, &f2);
-          if (f13.dynamicRendering && f13.synchronization2) {
+          if (f13.dynamicRendering && f13.synchronization2 && floatAtomicExtension &&
+              atomic.shaderBufferFloat32AtomicAdd) {
             physical_ = device;
             queueFamily_ = i;
             return;
@@ -301,7 +335,9 @@ private:
         }
       }
     }
-    throw std::runtime_error("No Vulkan 1.3 graphics/present queue with dynamic rendering.");
+    throw std::runtime_error(
+        "No Vulkan 1.3 graphics/present device supports dynamic rendering, "
+        "synchronization2, and shaderBufferFloat32AtomicAdd.");
   }
 
   void createDevice() {
@@ -310,15 +346,18 @@ private:
     queueInfo.queueFamilyIndex = queueFamily_;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    atomic.shaderBufferFloat32AtomicAdd=VK_TRUE;
     VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    features.pNext=&atomic;
     features.dynamicRendering = VK_TRUE;
     features.synchronization2 = VK_TRUE;
-    const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME};
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queueInfo;
-    info.enabledExtensionCount = 1;
+    info.enabledExtensionCount = 2;
     info.ppEnabledExtensionNames = extensions;
     checkVk(vkCreateDevice(physical_, &info, nullptr, &device_), "vkCreateDevice");
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
@@ -387,83 +426,123 @@ private:
     checkVk(vkMapMemory(device_, memory, 0, VK_WHOLE_SIZE, 0, mapped), "vkMapMemory");
   }
 
-  void createParticleBuffers() {
-    createMappedBuffer(particleCount_ * sizeof(Particle),
-                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+  void createSimulationBuffers() {
+    constexpr uint32_t resolution = 24;
+    gridCellCount_ = resolution * resolution * resolution;
+    const VkDeviceSize gridBytes = static_cast<VkDeviceSize>(gridCellCount_) * 16;
+    const VkDeviceSize scalarBytes = static_cast<VkDeviceSize>(gridCellCount_) * sizeof(uint32_t);
+    createMappedBuffer(particleCount_ * sizeof(Particle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        particleBuffer_, particleMemory_, &mappedParticles_);
     auto *particles = static_cast<Particle *>(mappedParticles_);
     std::mt19937 random(2110479U);
-    std::uniform_real_distribution<float> position(0.08F, 0.92F);
-    std::uniform_real_distribution<float> velocity(-0.08F, 0.08F);
-    for (size_t i = 0; i < particleCount_; ++i) {
-      particles[i] = {{position(random), position(random), 0.5F, 0.0F},
-                      {velocity(random), velocity(random), 0.0F, 0.0F}};
-    }
-    createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    std::uniform_real_distribution<float> position(0.18F, 0.82F);
+    std::uniform_real_distribution<float> velocity(-0.12F, 0.12F);
+    for (size_t i = 0; i < particleCount_; ++i)
+      particles[i] = {{position(random), position(random), position(random), 0.0F},
+                      {velocity(random), velocity(random), velocity(random), 0.0F}};
+    createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                        parameterBuffer_, parameterMemory_, &mappedParameters_);
     *static_cast<SimulationParameters *>(mappedParameters_) =
-        {static_cast<uint32_t>(particleCount_), 1.0F / 144.0F, 9.8F, 0.0F};
+        {1.0F / 144.0F, 9.8F, 1.0F / resolution,
+         static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
+         static_cast<int32_t>(resolution), 0U, static_cast<uint32_t>(particleCount_)};
+    createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gridBuffer_, gridMemory_, &mappedGrid_);
+    createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, countBuffer_, countMemory_, &mappedCounts_);
+    createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, cellTypeBuffer_, cellTypeMemory_, &mappedCellTypes_);
+    createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       pressureABuffer_, pressureAMemory_, &mappedPressureA_);
+    createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       pressureBBuffer_, pressureBMemory_, &mappedPressureB_);
+    createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       divergenceBuffer_, divergenceMemory_, &mappedDivergence_);
   }
 
-  void createComputePipeline() {
-    std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
-    bindings[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                   VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                   VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+  void createSimulationPipelines() {
+    std::array<VkDescriptorSetLayoutBinding, 8> bindings{};
+    for (uint32_t i = 0; i < bindings.size(); ++i) {
+      bindings[i].binding = i;
+      bindings[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                           : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      bindings[i].descriptorCount = 1;
+      bindings[i].stageFlags = (i == 0) ? VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT
+                                        : VK_SHADER_STAGE_COMPUTE_BIT;
+    }
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     setInfo.bindingCount = static_cast<uint32_t>(bindings.size());
     setInfo.pBindings = bindings.data();
-    checkVk(vkCreateDescriptorSetLayout(device_, &setInfo, nullptr, &descriptorLayout_),
-            "vkCreateDescriptorSetLayout");
-
+    checkVk(vkCreateDescriptorSetLayout(device_, &setInfo, nullptr, &descriptorLayout_), "vkCreateDescriptorSetLayout");
     VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout.setLayoutCount = 1;
     layout.pSetLayouts = &descriptorLayout_;
-    checkVk(vkCreatePipelineLayout(device_, &layout, nullptr, &pipelineLayout_),
-            "vkCreatePipelineLayout");
+    checkVk(vkCreatePipelineLayout(device_, &layout, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
     computePipelineLayout_ = pipelineLayout_;
 
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    std::array<VkDescriptorPoolSize, 2> poolSizes{{
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = 1;
-    pool.poolSizeCount = 1;
-    pool.pPoolSizes = &poolSize;
-    checkVk(vkCreateDescriptorPool(device_, &pool, nullptr, &descriptorPool_),
-            "vkCreateDescriptorPool");
-    VkDescriptorSetAllocateInfo setAllocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    setAllocation.descriptorPool = descriptorPool_;
-    setAllocation.descriptorSetCount = 1;
-    setAllocation.pSetLayouts = &descriptorLayout_;
-    checkVk(vkAllocateDescriptorSets(device_, &setAllocation, &particleSet_),
-            "vkAllocateDescriptorSets");
-    const std::array<VkDescriptorBufferInfo, 2> buffers{{
-        {particleBuffer_, 0, particleCount_ * sizeof(Particle)},
-        {parameterBuffer_, 0, sizeof(SimulationParameters)}}};
-    std::array<VkWriteDescriptorSet, 2> writes{};
-    for (uint32_t i = 0; i < writes.size(); ++i) {
-      writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      writes[i].dstSet = particleSet_;
-      writes[i].dstBinding = i;
-      writes[i].descriptorCount = 1;
-      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      writes[i].pBufferInfo = &buffers[i];
+    pool.maxSets = 2;
+    pool.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+    pool.pPoolSizes = poolSizes.data();
+    checkVk(vkCreateDescriptorPool(device_, &pool, nullptr, &descriptorPool_), "vkCreateDescriptorPool");
+    VkDescriptorSetLayout setLayouts[] = {descriptorLayout_, descriptorLayout_};
+    VkDescriptorSet sets[2]{};
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = descriptorPool_;
+    alloc.descriptorSetCount = 2;
+    alloc.pSetLayouts = setLayouts;
+    checkVk(vkAllocateDescriptorSets(device_, &alloc, sets), "vkAllocateDescriptorSets");
+    particleSet_ = sets[0];
+    pressureSetB_ = sets[1];
+    const VkDescriptorBufferInfo base[] = {
+        {particleBuffer_,0,particleCount_*sizeof(Particle)}, {gridBuffer_,0,gridCellCount_*16},
+        {parameterBuffer_,0,sizeof(SimulationParameters)}, {pressureABuffer_,0,gridCellCount_*4},
+        {pressureBBuffer_,0,gridCellCount_*4}, {divergenceBuffer_,0,gridCellCount_*4},
+        {cellTypeBuffer_,0,gridCellCount_*4}, {countBuffer_,0,gridCellCount_*4}};
+    const VkDescriptorBufferInfo alternate[] = {
+        base[0],base[1],base[2],base[4],base[3],base[5],base[6],base[7]};
+    for (uint32_t setIndex=0; setIndex<2; ++setIndex) {
+      VkWriteDescriptorSet writes[8]{};
+      for (uint32_t i=0;i<8;++i) {
+        writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet=sets[setIndex];
+        writes[i].dstBinding=i; writes[i].descriptorCount=1;
+        writes[i].descriptorType=i==2?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo=setIndex?&alternate[i]:&base[i];
+      }
+      vkUpdateDescriptorSets(device_,8,writes,0,nullptr);
     }
-    vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()),
-                          writes.data(), 0, nullptr);
+    const char *names[] = {"grid_clear.comp","p2g.comp","grid_normalize.comp",
+      "divergence.comp","pressure_clear.comp","pressure_jacobi.comp",
+      "velocity_projection.comp","g2p.comp","advection.comp"};
+    passPipelines_.resize(9);
+    for (size_t i=0;i<passPipelines_.size();++i) {
+      const std::string path=std::string(CG_SHADER_DIR)+"/"+names[i]+".spv";
+      VkShaderModule module=shaderModule(path.c_str());
+      VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+      stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=module; stage.pName="main";
+      VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+      info.stage=stage; info.layout=computePipelineLayout_;
+      VkResult result=vkCreateComputePipelines(device_,VK_NULL_HANDLE,1,&info,nullptr,&passPipelines_[i]);
+      vkDestroyShaderModule(device_,module,nullptr);
+      checkVk(result,"vkCreateComputePipelines");
+    }
+  }
 
-    VkShaderModule compute = shaderModule(CG_PARTICLE_ADVECTION_SPV);
-    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    stage.module = compute;
-    stage.pName = "main";
-    VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    pipeline.stage = stage;
-    pipeline.layout = computePipelineLayout_;
-    checkVk(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeline,
-                                     nullptr, &computePipeline_),
-            "vkCreateComputePipelines");
-    vkDestroyShaderModule(device_, compute, nullptr);
+  void dispatchPass(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet set, uint32_t groups) {
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,computePipelineLayout_,0,1,&set,0,nullptr);
+    vkCmdDispatch(cmd,groups,1,1);
+  }
+
+  void computeBarrier(VkCommandBuffer cmd) {
+    VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask=VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.dstAccessMask=VK_ACCESS_2_SHADER_STORAGE_READ_BIT|VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount=1; dependency.pMemoryBarriers=&barrier;
+    vkCmdPipelineBarrier2(cmd,&dependency);
   }
 
   VkShaderModule shaderModule(const char *path) {
@@ -561,16 +640,34 @@ private:
     if (device_ && imageAvailable_) vkDestroySemaphore(device_, imageAvailable_, nullptr);
     if (device_ && commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
     if (device_ && pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
-    if (device_ && computePipeline_) vkDestroyPipeline(device_, computePipeline_, nullptr);
+    for (auto pass : passPipelines_) if (device_ && pass) vkDestroyPipeline(device_, pass, nullptr);
     if (device_ && descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
     if (device_ && pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
     if (device_ && descriptorLayout_) vkDestroyDescriptorSetLayout(device_, descriptorLayout_, nullptr);
     if (device_ && mappedParticles_) vkUnmapMemory(device_, particleMemory_);
     if (device_ && mappedParameters_) vkUnmapMemory(device_, parameterMemory_);
+    if (device_ && mappedGrid_) vkUnmapMemory(device_, gridMemory_);
+    if (device_ && mappedCounts_) vkUnmapMemory(device_, countMemory_);
+    if (device_ && mappedCellTypes_) vkUnmapMemory(device_, cellTypeMemory_);
+    if (device_ && mappedPressureA_) vkUnmapMemory(device_, pressureAMemory_);
+    if (device_ && mappedPressureB_) vkUnmapMemory(device_, pressureBMemory_);
+    if (device_ && mappedDivergence_) vkUnmapMemory(device_, divergenceMemory_);
     if (device_ && particleBuffer_) vkDestroyBuffer(device_, particleBuffer_, nullptr);
     if (device_ && parameterBuffer_) vkDestroyBuffer(device_, parameterBuffer_, nullptr);
+    if (device_ && gridBuffer_) vkDestroyBuffer(device_, gridBuffer_, nullptr);
+    if (device_ && countBuffer_) vkDestroyBuffer(device_, countBuffer_, nullptr);
+    if (device_ && cellTypeBuffer_) vkDestroyBuffer(device_, cellTypeBuffer_, nullptr);
+    if (device_ && pressureABuffer_) vkDestroyBuffer(device_, pressureABuffer_, nullptr);
+    if (device_ && pressureBBuffer_) vkDestroyBuffer(device_, pressureBBuffer_, nullptr);
+    if (device_ && divergenceBuffer_) vkDestroyBuffer(device_, divergenceBuffer_, nullptr);
     if (device_ && particleMemory_) vkFreeMemory(device_, particleMemory_, nullptr);
     if (device_ && parameterMemory_) vkFreeMemory(device_, parameterMemory_, nullptr);
+    if (device_ && gridMemory_) vkFreeMemory(device_, gridMemory_, nullptr);
+    if (device_ && countMemory_) vkFreeMemory(device_, countMemory_, nullptr);
+    if (device_ && cellTypeMemory_) vkFreeMemory(device_, cellTypeMemory_, nullptr);
+    if (device_ && pressureAMemory_) vkFreeMemory(device_, pressureAMemory_, nullptr);
+    if (device_ && pressureBMemory_) vkFreeMemory(device_, pressureBMemory_, nullptr);
+    if (device_ && divergenceMemory_) vkFreeMemory(device_, divergenceMemory_, nullptr);
     for (auto view : imageViews_) if (device_ && view) vkDestroyImageView(device_, view, nullptr);
     if (device_ && swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     if (device_) vkDestroyDevice(device_, nullptr);
@@ -586,6 +683,8 @@ private:
 
   HWND window_ = nullptr;
   size_t particleCount_ = 0;
+  uint32_t gridCellCount_ = 0;
+  uint32_t pressureIterations_ = 20;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_ = VK_NULL_HANDLE;
@@ -604,13 +703,19 @@ private:
   VkBuffer parameterBuffer_ = VK_NULL_HANDLE;
   VkDeviceMemory parameterMemory_ = VK_NULL_HANDLE;
   void *mappedParameters_ = nullptr;
+  VkBuffer gridBuffer_=VK_NULL_HANDLE, countBuffer_=VK_NULL_HANDLE, cellTypeBuffer_=VK_NULL_HANDLE;
+  VkBuffer pressureABuffer_=VK_NULL_HANDLE, pressureBBuffer_=VK_NULL_HANDLE, divergenceBuffer_=VK_NULL_HANDLE;
+  VkDeviceMemory gridMemory_=VK_NULL_HANDLE, countMemory_=VK_NULL_HANDLE, cellTypeMemory_=VK_NULL_HANDLE;
+  VkDeviceMemory pressureAMemory_=VK_NULL_HANDLE, pressureBMemory_=VK_NULL_HANDLE, divergenceMemory_=VK_NULL_HANDLE;
+  void *mappedGrid_=nullptr, *mappedCounts_=nullptr, *mappedCellTypes_=nullptr;
+  void *mappedPressureA_=nullptr, *mappedPressureB_=nullptr, *mappedDivergence_=nullptr;
   VkDescriptorSetLayout descriptorLayout_ = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
-  VkDescriptorSet particleSet_ = VK_NULL_HANDLE;
+  VkDescriptorSet particleSet_ = VK_NULL_HANDLE, pressureSetB_=VK_NULL_HANDLE;
   VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
-  VkPipeline computePipeline_ = VK_NULL_HANDLE;
+  std::vector<VkPipeline> passPipelines_;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;
   VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
   VkSemaphore imageAvailable_ = VK_NULL_HANDLE;
@@ -678,7 +783,7 @@ int main(int argc, char **argv) {
       if (elapsed >= 1.0F) {
         const float fps = frames / elapsed;
         const std::wstring title = L"CG Vulkan Particle Preview | " + std::to_wstring(count) +
-                                   L" points | " + std::to_wstring(fps) + L" FPS | GPU compute + Vulkan render";
+                                   L" points | " + std::to_wstring(fps) + L" FPS | GPU FLIP prototype + Vulkan render";
         SetWindowTextW(window, title.c_str());
         frames = 0;
         fpsStart = now;

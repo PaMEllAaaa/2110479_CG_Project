@@ -11,6 +11,11 @@
 // Set Workgroup size (processing 256 particles/group)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+// Counts particle contributions so a later pass can normalize the grid.
+layout(std430, binding = 7) buffer GridCountBuffer {
+    uint grid_counts[];
+};
+
 // Function for coordinate transformation from 3D coordinate into 1D Index in SSBO (backup plan: Flattened 1D SSBO)
 int getGridIndex(ivec3 cell) {
     return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
@@ -37,11 +42,12 @@ void main() {
     // 1. Index of current particle
     uint index = gl_GlobalInvocationID.x;
 
-    // if (index >= params.total_particles) return;
+    if (index >= params.particle_count) return;
 
     // 2. Position and Velocity of current particle
     vec3 pos = particles[index].position;
     vec3 vel = particles[index].velocity;
+    vel.y -= params.gravity * params.dt;
 
     // ---------------------------------------------------------
     // Spatiotemporal Jittering in time dimension
@@ -57,7 +63,7 @@ void main() {
     vec3 jittered_pos = pos + (vel * (jitter_val * params.dt));
 
     // 3. Find Grid position where this particle belongs
-    ivec3 cell = ivec3(pos / params.grid_spacing);
+    ivec3 cell = ivec3(jittered_pos / params.grid_spacing);
     
     // Check that the particle stays in Grid boundary
     if (cell.x >= 0 && cell.x < params.grid_size_x &&
@@ -72,6 +78,7 @@ void main() {
         atomicAdd(grid_velocities[gridIndex].x, vel.x);
         atomicAdd(grid_velocities[gridIndex].y, vel.y);
         atomicAdd(grid_velocities[gridIndex].z, vel.z);
+        atomicAdd(grid_counts[gridIndex], 1u);
 #else
         // plan B: Fixed-point scaling convert Float into Integer by multiplying 10^6
         // Remark: In GridBuffer use uint grid_velocities[] instead of vec3

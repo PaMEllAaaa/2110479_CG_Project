@@ -23,4 +23,5 @@ layout(std140, binding = 2) uniform SimParams {
     int grid_size_y;      // grid size in y-axis
     int grid_size_z;      // grid size in z-axis
     uint frame_count;     // frame counter for hashing
+    uint particle_count;  // Active particle count for bounds-safe dispatches
 } params;

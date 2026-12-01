@@ -911,7 +911,7 @@ int main(int argc, char **argv) {
               << (enableValidation ? "enabled" : "disabled explicitly") << '\n'
               << "Storage buffer, descriptor, compute pipeline, dispatch, "
                  "and readback smoke test: passed (42)\n"
-              << "The interactive mock preview is built as "
+              << "The interactive GPU fluid preview is built as "
                  "cg_particle_preview.\n";
     return 0;
   } catch (const std::exception &exception) {
