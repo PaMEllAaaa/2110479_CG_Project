@@ -6,12 +6,17 @@ step at that scale on a consumer GPU.
 
 ## Implemented integration and checks
 
-- The Windows preview now dispatches grid clear -> P2G -> grid normalization ->
-  divergence ->   pressure clear -> 40 ping-pong Jacobi iterations -> velocity
-  projection -> G2P -> advection, then renders from the same GPU particle SSBO.
-- The frame uses GPU barriers between each dependent compute pass and a
-  compute-write to vertex-read barrier before drawing. There is no per-frame
-  particle readback or CPU vertex upload.
+- The Windows preview dispatches grid clear -> P2G -> grid normalization ->
+  divergence -> pressure clear -> 40 ping-pong Jacobi iterations -> velocity
+  projection -> G2P -> advection. Visible mode then splats the current particle
+  positions into a 40^3 density field, blurs it, and extracts a triangle mesh
+  with a GPU marching-cubes surface pass.
+- The mesh uses density-gradient normals and an opaque lit material. A static
+  environment mesh supplies the floor, two open boundary walls, and solid
+  orange obstacle; water refraction and a skybox are not implemented.
+- GPU barriers order all dependent simulation, density, extraction, indirect
+  draw, and vertex-read operations. There is no per-frame particle readback or
+  CPU mesh upload.
 - P2G's float atomic add is gated on `VK_EXT_shader_atomic_float` and
   `shaderBufferFloat32AtomicAdd`; unsupported devices are rejected during
   physical-device selection.
@@ -31,20 +36,20 @@ reference with zero reported position-y and velocity-y error. This is an
 advection-only reference check; the interactive run separately measures the
 integrated pass chain.
 
-The Vulkan point renderer uses a Win32 surface and swapchain, a point-list
-graphics pipeline, and Vulkan 1.3 dynamic rendering. The integrated
-simulation-and-render window ran at about 144 FPS (about 6.94 ms/frame) with
-50,000 particles in a 1920x1080 window on the RTX 4060 Laptop GPU. No Vulkan
-validation messages were emitted during the preview run.
+The Vulkan renderer uses a Win32 surface and swapchain, triangle-list surface
+and environment pipelines, and Vulkan 1.3 dynamic rendering. A three-step
+visible smoke test with 50,000 particles completed on the RTX 4060 Laptop GPU
+at a mean GPU frame time of 4.53 ms. This confirms runtime pipeline execution,
+not sustained preview performance or final visual quality.
 
 ## 3D dam-break benchmark
 
 The benchmark now has a unit-cube domain, a 24^3 grid, a dam block
 `[0.12, 0.42] x [0.12, 0.68] x [0.12, 0.88]`, and a solid obstacle
 `[0.54, 0.68] x [0, 0.32] x [0.34, 0.66]`. The visible mode uses a perspective
-camera, depth testing, and orange obstacle points. `--benchmark` is compute-only
-and creates no Win32 window or swapchain; `--benchmark-visible` renders the
-same simulation state.
+camera, depth testing, floor and boundary-wall geometry, and a solid obstacle
+mesh. `--benchmark` is compute-only and creates no Win32 window or swapchain;
+`--benchmark-visible` renders the same simulation state.
 
 The 50,000-particle, 1,800-step headless run is saved at
 `results/dam_break_50k_1800_cfl5.csv`. On the available RTX 4060 Laptop GPU:

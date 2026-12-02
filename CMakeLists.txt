@@ -8,13 +8,15 @@ add_executable(cg_fluid_headless
     src/main.cpp
 )
 
-# Builds the Windows point-cloud renderer using Vulkan dynamic rendering.
+# Builds the Windows fluid preview using Vulkan dynamic rendering.
 if(WIN32)
     add_executable(cg_particle_preview src/particle_preview.cpp)
     target_compile_features(cg_particle_preview PRIVATE cxx_std_20)
     target_link_libraries(cg_particle_preview PRIVATE Vulkan::Vulkan user32)
     set(CG_POINT_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.vert.spv")
     set(CG_POINT_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.frag.spv")
+    set(CG_SURFACE_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.vert.spv")
+    set(CG_SURFACE_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.frag.spv")
     foreach(CG_POINT_STAGE IN ITEMS vert frag)
         set(CG_POINT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/points.${CG_POINT_STAGE}")
         set(CG_POINT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.${CG_POINT_STAGE}.spv")
@@ -27,11 +29,44 @@ if(WIN32)
             VERBATIM
         )
     endforeach()
-    add_custom_target(cg_point_shaders DEPENDS "${CG_POINT_VERTEX_SPV}" "${CG_POINT_FRAGMENT_SPV}")
+    foreach(CG_SURFACE_STAGE IN ITEMS vert frag)
+        set(CG_SURFACE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface.${CG_SURFACE_STAGE}")
+        set(CG_SURFACE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.${CG_SURFACE_STAGE}.spv")
+        add_custom_command(
+            OUTPUT "${CG_SURFACE_OUTPUT}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+            COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.3
+                    -o "${CG_SURFACE_OUTPUT}" "${CG_SURFACE_SOURCE}"
+            DEPENDS "${CG_SURFACE_SOURCE}"
+            VERBATIM
+        )
+    endforeach()
+    set(CG_ENVIRONMENT_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.vert.spv")
+    set(CG_ENVIRONMENT_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.frag.spv")
+    foreach(CG_ENVIRONMENT_STAGE IN ITEMS vert frag)
+        set(CG_ENVIRONMENT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/environment.${CG_ENVIRONMENT_STAGE}")
+        set(CG_ENVIRONMENT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.${CG_ENVIRONMENT_STAGE}.spv")
+        add_custom_command(
+            OUTPUT "${CG_ENVIRONMENT_OUTPUT}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+            COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.3
+                    -o "${CG_ENVIRONMENT_OUTPUT}" "${CG_ENVIRONMENT_SOURCE}"
+            DEPENDS "${CG_ENVIRONMENT_SOURCE}"
+            VERBATIM
+        )
+    endforeach()
+    add_custom_target(cg_point_shaders DEPENDS
+        "${CG_POINT_VERTEX_SPV}" "${CG_POINT_FRAGMENT_SPV}"
+        "${CG_SURFACE_VERTEX_SPV}" "${CG_SURFACE_FRAGMENT_SPV}"
+        "${CG_ENVIRONMENT_VERTEX_SPV}" "${CG_ENVIRONMENT_FRAGMENT_SPV}")
     add_dependencies(cg_particle_preview cg_point_shaders)
     target_compile_definitions(cg_particle_preview PRIVATE
         CG_POINT_VERTEX_SPV="${CG_POINT_VERTEX_SPV}"
         CG_POINT_FRAGMENT_SPV="${CG_POINT_FRAGMENT_SPV}"
+        CG_SURFACE_VERTEX_SPV="${CG_SURFACE_VERTEX_SPV}"
+        CG_SURFACE_FRAGMENT_SPV="${CG_SURFACE_FRAGMENT_SPV}"
+        CG_ENVIRONMENT_VERTEX_SPV="${CG_ENVIRONMENT_VERTEX_SPV}"
+        CG_ENVIRONMENT_FRAGMENT_SPV="${CG_ENVIRONMENT_FRAGMENT_SPV}"
     )
     if(MSVC)
         target_compile_options(cg_particle_preview PRIVATE /W4 /permissive-)
@@ -75,6 +110,10 @@ set(CG_SIMULATION_SHADER_SOURCES
     shaders/pressure_clear.comp
     shaders/pressure_jacobi.comp
     shaders/velocity_projection.comp
+    shaders/surface_clear.comp
+    shaders/surface_splat.comp
+    shaders/surface_blur.comp
+    shaders/marching_cubes.comp
 )
 set(CG_SIMULATION_SHADER_OUTPUTS)
 foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)

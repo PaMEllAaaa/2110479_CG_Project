@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -54,6 +55,19 @@ struct Particle {
   std::array<float, 4> position;
   std::array<float, 4> velocity;
 };
+struct SurfaceVertex {
+  std::array<float, 4> position;
+  std::array<float, 4> normal;
+};
+static_assert(sizeof(SurfaceVertex) == 32);
+
+struct EnvironmentVertex {
+  std::array<float, 3> position;
+  std::array<float, 3> normal;
+  std::array<float, 4> color;
+};
+static_assert(sizeof(EnvironmentVertex) == 40);
+
 struct SimulationParameters {
   float dt, gravity, gridSpacing;
   int32_t gridX, gridY, gridZ;
@@ -81,9 +95,14 @@ public:
       createSwapchain();
     }
     createSimulationBuffers();
+    if (renderEnabled_) {
+      createEnvironmentBuffer();
+    }
     createSimulationPipelines();
     if (renderEnabled_) {
       createPipeline();
+      createSurfacePipeline();
+      createEnvironmentPipeline();
     }
     createCommandsAndSync();
   }
@@ -174,6 +193,46 @@ public:
     dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups); // Advection
 
     if (renderEnabled_) {
+    const uint32_t surfaceGroups = (surfaceCellCount_ + 255U) / 256U;
+    const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
+    dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, surfaceGroups);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[10], particleSet_, particleGroups);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[11], particleSet_, surfaceGroups);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[12], particleSet_,
+                  surfaceCubeGroups);
+
+    VkBufferMemoryBarrier2 surfaceBarriers[2]{};
+    const VkBuffer surfaceBuffers[] = {
+        surfaceMeshBuffer_, surfaceDrawCommandBuffer_};
+    const VkDeviceSize surfaceBufferSizes[] = {
+        VK_WHOLE_SIZE, sizeof(VkDrawIndirectCommand)};
+    for (uint32_t index = 0; index < 2; ++index) {
+      surfaceBarriers[index] = {
+          VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+      surfaceBarriers[index].srcStageMask =
+          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+      surfaceBarriers[index].srcAccessMask =
+          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+      surfaceBarriers[index].dstStageMask =
+          VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+      surfaceBarriers[index].dstAccessMask =
+          VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+      surfaceBarriers[index].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      surfaceBarriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      surfaceBarriers[index].buffer = surfaceBuffers[index];
+      surfaceBarriers[index].offset = 0;
+      surfaceBarriers[index].size = surfaceBufferSizes[index];
+    }
+    VkDependencyInfo surfaceDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    surfaceDependency.bufferMemoryBarrierCount = 2;
+    surfaceDependency.pBufferMemoryBarriers = surfaceBarriers;
+    vkCmdPipelineBarrier2(commandBuffer_, &surfaceDependency);
+
     // Makes the final particle writes visible to the vertex shader reading the shared SSBO.
     VkMemoryBarrier2 computeToVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     computeToVertex.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -184,6 +243,23 @@ public:
     particleDependency.memoryBarrierCount = 1;
     particleDependency.pMemoryBarriers = &computeToVertex;
     vkCmdPipelineBarrier2(commandBuffer_, &particleDependency);
+
+    VkBufferMemoryBarrier2 environmentBarrier{
+        VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    environmentBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    environmentBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+    environmentBarrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+    environmentBarrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
+    environmentBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    environmentBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    environmentBarrier.buffer = environmentBuffer_;
+    environmentBarrier.offset = 0;
+    environmentBarrier.size = VK_WHOLE_SIZE;
+    VkDependencyInfo environmentDependency{
+        VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    environmentDependency.bufferMemoryBarrierCount = 1;
+    environmentDependency.pBufferMemoryBarriers = &environmentBarrier;
+    vkCmdPipelineBarrier2(commandBuffer_, &environmentDependency);
 
     VkImageMemoryBarrier2 imageBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     imageBarrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
@@ -251,9 +327,6 @@ public:
     VkRect2D scissor{{0, 0}, extent_};
     vkCmdSetViewport(commandBuffer_, 0, 1, &viewport);
     vkCmdSetScissor(commandBuffer_, 0, 1, &scissor);
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
     const std::array<float, 4> camera{
         0.65F, 0.42F,
         static_cast<float>(extent_.width) / static_cast<float>(extent_.height),
@@ -261,10 +334,19 @@ public:
     vkCmdPushConstants(commandBuffer_, pipelineLayout_,
                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(camera),
                        camera.data());
-    vkCmdDraw(commandBuffer_, static_cast<uint32_t>(particleCount_), 1, 0, 0);
-    constexpr uint32_t obstaclePointsPerFace = 13U * 13U;
-    vkCmdDraw(commandBuffer_, 6U * obstaclePointsPerFace, 1,
-               static_cast<uint32_t>(particleCount_), 0);
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      environmentPipeline_);
+    const VkDeviceSize environmentOffset = 0;
+    vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &environmentBuffer_,
+                           &environmentOffset);
+    vkCmdDraw(commandBuffer_, environmentVertexCount_, 1, 0, 0);
+
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      surfacePipeline_);
+    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
+    vkCmdDrawIndirect(commandBuffer_, surfaceDrawCommandBuffer_, 0, 1,
+                      sizeof(VkDrawIndirectCommand));
     vkCmdEndRendering(commandBuffer_);
     depthInitialized_ = true;
 
@@ -678,9 +760,38 @@ private:
     checkVk(vkMapMemory(device_, memory, 0, VK_WHOLE_SIZE, 0, mapped), "vkMapMemory");
   }
 
+  void createDeviceBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                          VkBuffer &buffer, VkDeviceMemory &memory) {
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = size;
+    info.usage = usage;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    checkVk(vkCreateBuffer(device_, &info, nullptr, &buffer), "vkCreateBuffer");
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device_, buffer, &requirements);
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex =
+        findMemoryType(requirements.memoryTypeBits,
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    checkVk(vkAllocateMemory(device_, &allocation, nullptr, &memory),
+            "vkAllocateMemory");
+    checkVk(vkBindBufferMemory(device_, buffer, memory, 0),
+            "vkBindBufferMemory");
+  }
+
   void createSimulationBuffers() {
     constexpr uint32_t resolution = 24;
+    constexpr uint32_t surfaceResolution = 40;
+    constexpr uint32_t maxVerticesPerCube = 36;
     gridCellCount_ = resolution * resolution * resolution;
+    surfaceCellCount_ =
+        surfaceResolution * surfaceResolution * surfaceResolution;
+    const uint32_t surfaceCubeResolution = surfaceResolution - 1U;
+    surfaceCubeCount_ = surfaceCubeResolution * surfaceCubeResolution *
+                        surfaceCubeResolution;
+    surfaceVertexCapacity_ =
+        static_cast<VkDeviceSize>(surfaceCubeCount_) * maxVerticesPerCube;
     const VkDeviceSize gridBytes = static_cast<VkDeviceSize>(gridCellCount_) * 16;
     const VkDeviceSize scalarBytes = static_cast<VkDeviceSize>(gridCellCount_) * sizeof(uint32_t);
     createMappedBuffer(particleCount_ * sizeof(Particle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -717,17 +828,94 @@ private:
                        pressureBBuffer_, pressureBMemory_, &mappedPressureB_);
     createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        divergenceBuffer_, divergenceMemory_, &mappedDivergence_);
+    const VkDeviceSize surfaceDensityBytes =
+        static_cast<VkDeviceSize>(surfaceCellCount_) * sizeof(float);
+    const VkDeviceSize surfaceMeshBytes =
+        surfaceVertexCapacity_ * sizeof(SurfaceVertex);
+    createDeviceBuffer(surfaceDensityBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       surfaceDensityBuffer_, surfaceDensityMemory_);
+    createDeviceBuffer(surfaceDensityBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       smoothedSurfaceDensityBuffer_,
+                       smoothedSurfaceDensityMemory_);
+    createDeviceBuffer(surfaceMeshBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       surfaceMeshBuffer_, surfaceMeshMemory_);
+    createDeviceBuffer(sizeof(VkDrawIndirectCommand),
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                       surfaceDrawCommandBuffer_,
+                       surfaceDrawCommandMemory_);
+  }
+
+  void createEnvironmentBuffer() {
+    using Position = std::array<float, 3>;
+    using Color = std::array<float, 4>;
+    std::vector<EnvironmentVertex> vertices;
+    const auto addQuad = [&vertices](const std::array<Position, 4> &corners,
+                                     Position normal, Color color) {
+      constexpr uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+      for (uint32_t index : indices) {
+        vertices.push_back(
+            {corners[index], normal, color});
+      }
+    };
+
+    const Color floorColor{0.16F, 0.20F, 0.25F, 1.0F};
+    const Color wallColor{0.075F, 0.11F, 0.16F, 1.0F};
+    const Color obstacleColor{0.92F, 0.34F, 0.12F, 1.0F};
+    addQuad({Position{0.0F, 0.0F, 0.0F}, Position{0.0F, 0.0F, 1.0F},
+             Position{1.0F, 0.0F, 1.0F}, Position{1.0F, 0.0F, 0.0F}},
+            {0.0F, 1.0F, 0.0F}, floorColor);
+    addQuad({Position{0.0F, 0.0F, 0.0F}, Position{1.0F, 0.0F, 0.0F},
+             Position{1.0F, 1.0F, 0.0F}, Position{0.0F, 1.0F, 0.0F}},
+            {0.0F, 0.0F, 1.0F}, wallColor);
+    addQuad({Position{0.0F, 0.0F, 1.0F}, Position{0.0F, 0.0F, 0.0F},
+             Position{0.0F, 1.0F, 0.0F}, Position{0.0F, 1.0F, 1.0F}},
+            {1.0F, 0.0F, 0.0F}, wallColor);
+
+    constexpr Position obstacleMin{0.54F, 0.0F, 0.34F};
+    constexpr Position obstacleMax{0.68F, 0.32F, 0.66F};
+    const float x0 = obstacleMin[0];
+    const float x1 = obstacleMax[0];
+    const float y0 = obstacleMin[1];
+    const float y1 = obstacleMax[1];
+    const float z0 = obstacleMin[2];
+    const float z1 = obstacleMax[2];
+    addQuad({Position{x0, y0, z1}, Position{x1, y0, z1},
+             Position{x1, y1, z1}, Position{x0, y1, z1}},
+            {0.0F, 0.0F, 1.0F}, obstacleColor);
+    addQuad({Position{x1, y0, z0}, Position{x0, y0, z0},
+             Position{x0, y1, z0}, Position{x1, y1, z0}},
+            {0.0F, 0.0F, -1.0F}, obstacleColor);
+    addQuad({Position{x1, y0, z1}, Position{x1, y0, z0},
+             Position{x1, y1, z0}, Position{x1, y1, z1}},
+            {1.0F, 0.0F, 0.0F}, obstacleColor);
+    addQuad({Position{x0, y0, z0}, Position{x0, y0, z1},
+             Position{x0, y1, z1}, Position{x0, y1, z0}},
+            {-1.0F, 0.0F, 0.0F}, obstacleColor);
+    addQuad({Position{x0, y1, z0}, Position{x0, y1, z1},
+             Position{x1, y1, z1}, Position{x1, y1, z0}},
+            {0.0F, 1.0F, 0.0F}, obstacleColor);
+
+    environmentVertexCount_ = static_cast<uint32_t>(vertices.size());
+    createMappedBuffer(
+        vertices.size() * sizeof(EnvironmentVertex),
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, environmentBuffer_,
+        environmentMemory_, &mappedEnvironment_);
+    std::memcpy(mappedEnvironment_, vertices.data(),
+                vertices.size() * sizeof(EnvironmentVertex));
   }
 
   void createSimulationPipelines() {
-    std::array<VkDescriptorSetLayoutBinding, 8> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 12> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i) {
       bindings[i].binding = i;
       bindings[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                            : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[i].descriptorCount = 1;
-      bindings[i].stageFlags = (i == 0) ? VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT
-                                        : VK_SHADER_STAGE_COMPUTE_BIT;
+      bindings[i].stageFlags =
+          (i == 0 || i == 10)
+              ? VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT
+              : VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     setInfo.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -746,7 +934,7 @@ private:
     computePipelineLayout_ = pipelineLayout_;
 
     std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 22},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 2;
@@ -766,23 +954,30 @@ private:
         {particleBuffer_,0,particleCount_*sizeof(Particle)}, {gridBuffer_,0,gridCellCount_*16},
         {parameterBuffer_,0,sizeof(SimulationParameters)}, {pressureABuffer_,0,gridCellCount_*4},
         {pressureBBuffer_,0,gridCellCount_*4}, {divergenceBuffer_,0,gridCellCount_*4},
-        {cellTypeBuffer_,0,gridCellCount_*4}, {countBuffer_,0,gridCellCount_*4}};
+        {cellTypeBuffer_,0,gridCellCount_*4}, {countBuffer_,0,gridCellCount_*4},
+        {surfaceDensityBuffer_,0,surfaceCellCount_*sizeof(float)},
+        {smoothedSurfaceDensityBuffer_,0,surfaceCellCount_*sizeof(float)},
+        {surfaceMeshBuffer_,0,surfaceVertexCapacity_*sizeof(SurfaceVertex)},
+        {surfaceDrawCommandBuffer_,0,sizeof(VkDrawIndirectCommand)}};
     const VkDescriptorBufferInfo alternate[] = {
-        base[0],base[1],base[2],base[4],base[3],base[5],base[6],base[7]};
+        base[0],base[1],base[2],base[4],base[3],base[5],base[6],base[7],
+        base[8],base[9],base[10],base[11]};
     for (uint32_t setIndex=0; setIndex<2; ++setIndex) {
-      VkWriteDescriptorSet writes[8]{};
-      for (uint32_t i=0;i<8;++i) {
+      VkWriteDescriptorSet writes[12]{};
+      for (uint32_t i=0;i<12;++i) {
         writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet=sets[setIndex];
         writes[i].dstBinding=i; writes[i].descriptorCount=1;
         writes[i].descriptorType=i==2?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo=setIndex?&alternate[i]:&base[i];
       }
-      vkUpdateDescriptorSets(device_,8,writes,0,nullptr);
+      vkUpdateDescriptorSets(device_,12,writes,0,nullptr);
     }
     const char *names[] = {"grid_clear.comp","p2g.comp","grid_normalize.comp",
       "divergence.comp","pressure_clear.comp","pressure_jacobi.comp",
-      "velocity_projection.comp","g2p.comp","advection.comp"};
-    passPipelines_.resize(9);
+      "velocity_projection.comp","g2p.comp","advection.comp",
+      "surface_clear.comp","surface_splat.comp","surface_blur.comp",
+      "marching_cubes.comp"};
+    passPipelines_.resize(13);
     for (size_t i=0;i<passPipelines_.size();++i) {
       const std::string path=std::string(CG_SHADER_DIR)+"/"+names[i]+".spv";
       VkShaderModule module=shaderModule(path.c_str());
@@ -887,6 +1082,175 @@ private:
     vkDestroyShaderModule(device_, vertex, nullptr);
   }
 
+  void createSurfacePipeline() {
+    VkShaderModule vertex = shaderModule(CG_SURFACE_VERTEX_SPV);
+    VkShaderModule fragment = shaderModule(CG_SURFACE_FRAGMENT_SPV);
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertex;
+    stages[0].pName = "main";
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragment;
+    stages[1].pName = "main";
+
+    VkPipelineVertexInputStateCreateInfo input{
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{
+        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0F;
+    VkPipelineMultisampleStateCreateInfo samples{
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blending{
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blending.attachmentCount = 1;
+    blending.pAttachments = &blend;
+    VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                 VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamics;
+    VkPipelineRenderingCreateInfo rendering{
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &surfaceFormat_;
+    rendering.depthAttachmentFormat = depthFormat_;
+    VkGraphicsPipelineCreateInfo pipeline{
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipeline.pNext = &rendering;
+    pipeline.stageCount = 2;
+    pipeline.pStages = stages;
+    pipeline.pVertexInputState = &input;
+    pipeline.pInputAssemblyState = &assembly;
+    pipeline.pViewportState = &viewport;
+    pipeline.pRasterizationState = &raster;
+    pipeline.pMultisampleState = &samples;
+    pipeline.pDepthStencilState = &depthState;
+    pipeline.pColorBlendState = &blending;
+    pipeline.pDynamicState = &dynamic;
+    pipeline.layout = pipelineLayout_;
+    pipeline.renderPass = VK_NULL_HANDLE;
+    VkResult result = vkCreateGraphicsPipelines(
+        device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &surfacePipeline_);
+    vkDestroyShaderModule(device_, fragment, nullptr);
+    vkDestroyShaderModule(device_, vertex, nullptr);
+    checkVk(result, "vkCreateGraphicsPipelines(surface)");
+  }
+
+  void createEnvironmentPipeline() {
+    VkShaderModule vertex = shaderModule(CG_ENVIRONMENT_VERTEX_SPV);
+    VkShaderModule fragment = shaderModule(CG_ENVIRONMENT_FRAGMENT_SPV);
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertex;
+    stages[0].pName = "main";
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragment;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding = 0;
+    binding.stride = sizeof(EnvironmentVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT,
+         static_cast<uint32_t>(offsetof(EnvironmentVertex, position))},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT,
+         static_cast<uint32_t>(offsetof(EnvironmentVertex, normal))},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+         static_cast<uint32_t>(offsetof(EnvironmentVertex, color))}};
+    VkPipelineVertexInputStateCreateInfo input{
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    input.vertexBindingDescriptionCount = 1;
+    input.pVertexBindingDescriptions = &binding;
+    input.vertexAttributeDescriptionCount =
+        static_cast<uint32_t>(sizeof(attributes) / sizeof(attributes[0]));
+    input.pVertexAttributeDescriptions = attributes;
+    VkPipelineInputAssemblyStateCreateInfo assembly{
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{
+        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0F;
+    VkPipelineMultisampleStateCreateInfo samples{
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blending{
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blending.attachmentCount = 1;
+    blending.pAttachments = &blend;
+    VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                 VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamics;
+    VkPipelineRenderingCreateInfo rendering{
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &surfaceFormat_;
+    rendering.depthAttachmentFormat = depthFormat_;
+    VkGraphicsPipelineCreateInfo pipeline{
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipeline.pNext = &rendering;
+    pipeline.stageCount = 2;
+    pipeline.pStages = stages;
+    pipeline.pVertexInputState = &input;
+    pipeline.pInputAssemblyState = &assembly;
+    pipeline.pViewportState = &viewport;
+    pipeline.pRasterizationState = &raster;
+    pipeline.pMultisampleState = &samples;
+    pipeline.pDepthStencilState = &depthState;
+    pipeline.pColorBlendState = &blending;
+    pipeline.pDynamicState = &dynamic;
+    pipeline.layout = pipelineLayout_;
+    pipeline.renderPass = VK_NULL_HANDLE;
+    VkResult result = vkCreateGraphicsPipelines(
+        device_, VK_NULL_HANDLE, 1, &pipeline, nullptr,
+        &environmentPipeline_);
+    vkDestroyShaderModule(device_, fragment, nullptr);
+    vkDestroyShaderModule(device_, vertex, nullptr);
+    checkVk(result, "vkCreateGraphicsPipelines(environment)");
+  }
+
   void createCommandsAndSync() {
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -929,6 +1293,10 @@ private:
     if (device_ && imageAvailable_) vkDestroySemaphore(device_, imageAvailable_, nullptr);
     if (device_ && commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
     if (device_ && pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
+    if (device_ && surfacePipeline_)
+      vkDestroyPipeline(device_, surfacePipeline_, nullptr);
+    if (device_ && environmentPipeline_)
+      vkDestroyPipeline(device_, environmentPipeline_, nullptr);
     for (auto pass : passPipelines_) if (device_ && pass) vkDestroyPipeline(device_, pass, nullptr);
     if (device_ && descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
     if (device_ && pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
@@ -941,6 +1309,8 @@ private:
     if (device_ && mappedPressureA_) vkUnmapMemory(device_, pressureAMemory_);
     if (device_ && mappedPressureB_) vkUnmapMemory(device_, pressureBMemory_);
     if (device_ && mappedDivergence_) vkUnmapMemory(device_, divergenceMemory_);
+    if (device_ && mappedEnvironment_)
+      vkUnmapMemory(device_, environmentMemory_);
     if (device_ && particleBuffer_) vkDestroyBuffer(device_, particleBuffer_, nullptr);
     if (device_ && parameterBuffer_) vkDestroyBuffer(device_, parameterBuffer_, nullptr);
     if (device_ && gridBuffer_) vkDestroyBuffer(device_, gridBuffer_, nullptr);
@@ -957,6 +1327,26 @@ private:
     if (device_ && pressureAMemory_) vkFreeMemory(device_, pressureAMemory_, nullptr);
     if (device_ && pressureBMemory_) vkFreeMemory(device_, pressureBMemory_, nullptr);
     if (device_ && divergenceMemory_) vkFreeMemory(device_, divergenceMemory_, nullptr);
+    if (device_ && surfaceDensityBuffer_)
+      vkDestroyBuffer(device_, surfaceDensityBuffer_, nullptr);
+    if (device_ && smoothedSurfaceDensityBuffer_)
+      vkDestroyBuffer(device_, smoothedSurfaceDensityBuffer_, nullptr);
+    if (device_ && surfaceMeshBuffer_)
+      vkDestroyBuffer(device_, surfaceMeshBuffer_, nullptr);
+    if (device_ && surfaceDrawCommandBuffer_)
+      vkDestroyBuffer(device_, surfaceDrawCommandBuffer_, nullptr);
+    if (device_ && environmentBuffer_)
+      vkDestroyBuffer(device_, environmentBuffer_, nullptr);
+    if (device_ && surfaceDensityMemory_)
+      vkFreeMemory(device_, surfaceDensityMemory_, nullptr);
+    if (device_ && smoothedSurfaceDensityMemory_)
+      vkFreeMemory(device_, smoothedSurfaceDensityMemory_, nullptr);
+    if (device_ && surfaceMeshMemory_)
+      vkFreeMemory(device_, surfaceMeshMemory_, nullptr);
+    if (device_ && surfaceDrawCommandMemory_)
+      vkFreeMemory(device_, surfaceDrawCommandMemory_, nullptr);
+    if (device_ && environmentMemory_)
+      vkFreeMemory(device_, environmentMemory_, nullptr);
     if (device_ && depthView_) vkDestroyImageView(device_, depthView_, nullptr);
     if (device_ && depthImage_) vkDestroyImage(device_, depthImage_, nullptr);
     if (device_ && depthMemory_) vkFreeMemory(device_, depthMemory_, nullptr);
@@ -978,6 +1368,10 @@ private:
   bool damBreakBenchmark_ = false;
   bool renderEnabled_ = true;
   uint32_t gridCellCount_ = 0;
+  uint32_t surfaceCellCount_ = 0;
+  uint32_t surfaceCubeCount_ = 0;
+  uint32_t environmentVertexCount_ = 0;
+  VkDeviceSize surfaceVertexCapacity_ = 0;
   uint32_t pressureIterations_ = 40;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
@@ -1009,6 +1403,17 @@ private:
   VkBuffer pressureABuffer_=VK_NULL_HANDLE, pressureBBuffer_=VK_NULL_HANDLE, divergenceBuffer_=VK_NULL_HANDLE;
   VkDeviceMemory gridMemory_=VK_NULL_HANDLE, countMemory_=VK_NULL_HANDLE, cellTypeMemory_=VK_NULL_HANDLE;
   VkDeviceMemory pressureAMemory_=VK_NULL_HANDLE, pressureBMemory_=VK_NULL_HANDLE, divergenceMemory_=VK_NULL_HANDLE;
+  VkBuffer surfaceDensityBuffer_ = VK_NULL_HANDLE;
+  VkBuffer smoothedSurfaceDensityBuffer_ = VK_NULL_HANDLE;
+  VkBuffer surfaceMeshBuffer_ = VK_NULL_HANDLE;
+  VkBuffer surfaceDrawCommandBuffer_ = VK_NULL_HANDLE;
+  VkDeviceMemory surfaceDensityMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory smoothedSurfaceDensityMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory surfaceMeshMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory surfaceDrawCommandMemory_ = VK_NULL_HANDLE;
+  VkBuffer environmentBuffer_ = VK_NULL_HANDLE;
+  VkDeviceMemory environmentMemory_ = VK_NULL_HANDLE;
+  void *mappedEnvironment_ = nullptr;
   void *mappedGrid_=nullptr, *mappedCounts_=nullptr, *mappedCellTypes_=nullptr;
   void *mappedPressureA_=nullptr, *mappedPressureB_=nullptr, *mappedDivergence_=nullptr;
   VkDescriptorSetLayout descriptorLayout_ = VK_NULL_HANDLE;
@@ -1016,6 +1421,8 @@ private:
   VkDescriptorSet particleSet_ = VK_NULL_HANDLE, pressureSetB_=VK_NULL_HANDLE;
   VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
+  VkPipeline surfacePipeline_ = VK_NULL_HANDLE;
+  VkPipeline environmentPipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
   std::vector<VkPipeline> passPipelines_;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;

@@ -12,15 +12,17 @@ cmake --build build --config Release
 
 ## Particle preview
 
-Run `build/Release/cg_particle_preview.exe` to open a point-cloud preview with
+Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with
 50,000 deterministic particles. Pass another count (from 1 to 500,000) as the
-first argument to change the cloud size. The preview uses a Vulkan 1.3 swapchain
-and dynamic-rendering point pipeline. Each frame dispatches grid clear, P2G,
-grid normalization, divergence, pressure clear, 40 Jacobi iterations, velocity
-projection, G2P, and advection before the vertex shader reads the same GPU
-particle storage buffer. The grid is 24^3 and P2G uses `VK_EXT_shader_atomic_float`
-buffer atomics, so the preview requires a device that supports this feature.
-The window title reports the combined simulation-and-render frame rate.
+first argument to change the particle count. The preview uses a Vulkan 1.3
+swapchain and dynamic rendering. Each frame runs the 24^3 simulation grid
+(grid clear, P2G, normalization, divergence, pressure solve, projection, G2P,
+and advection), then splats particle positions into a 40^3 density field,
+smooths it, and extracts a triangle surface on the GPU. The opaque water mesh
+uses density-gradient normals and simple lighting; it is a surface-rendering
+baseline, not a refractive water material. `VK_EXT_shader_atomic_float` is
+required for P2G and density splatting. The window title reports the combined
+simulation-and-render frame rate.
 
 ## Vulkan checks
 
@@ -40,8 +42,10 @@ validated Standard FLIP/ST-FLIP solver.
 The Windows preview includes a 3D dam-break scene in a unit-cube domain. The
 initial fluid block spans `[0.12, 0.42] x [0.12, 0.68] x [0.12, 0.88]`; a
 solid obstacle spans `[0.54, 0.68] x [0, 0.32] x [0.34, 0.66]`. The simulation
-grid is `24^3` with 40 Jacobi iterations. Run the fixed-step compute-only
-benchmark and write per-step measurements to CSV:
+grid is `24^3` with 40 Jacobi iterations. The visible preview reconstructs the
+liquid surface on a separate `40^3` mesh grid and shows a floor, two open
+boundary walls, and the obstacle as solid geometry. Run the fixed-step
+compute-only benchmark and write per-step measurements to CSV:
 
 ```powershell
 build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break.csv
@@ -54,10 +58,10 @@ host wall time, volume estimate, and estimated memory bandwidth. The bandwidth
 is a traffic model, not a hardware performance-counter measurement.
 
 Use `--benchmark-visible` instead of `--benchmark` to show the same dam-break
-run with perspective projection, depth testing, and an orange point-cloud
-obstacle. Its title displays step progress, current CFL, and estimated volume
-error. The run exits after the requested number of steps; closing the window
-early marks the run as incomplete.
+run with perspective projection, depth testing, environment geometry, and the
+liquid surface mesh. Its title displays step progress, current CFL, and
+estimated volume error. The run exits after the requested number of steps;
+closing the window early marks the run as incomplete.
 
 The CSV estimates fluid volume by summing occupied-cell fractions from P2G
 particle counts; `V0` is measured on the unadvanced initial particle state with

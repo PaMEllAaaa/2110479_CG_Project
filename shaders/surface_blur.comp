@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+const uint surface_resolution = 40u;
+const uint surface_cell_count =
+    surface_resolution * surface_resolution * surface_resolution;
+
+layout(std430, binding = 8) readonly buffer SurfaceDensityBuffer {
+    float surface_density_in[];
+};
+
+layout(std430, binding = 9) writeonly buffer SmoothedSurfaceDensityBuffer {
+    float surface_density_out[];
+};
+
+bool in_bounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(surface_resolution)));
+}
+
+uint flatten(ivec3 cell) {
+    return uint(cell.x) +
+           uint(cell.y) * surface_resolution +
+           uint(cell.z) * surface_resolution * surface_resolution;
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= surface_cell_count) return;
+
+    uint plane_size = surface_resolution * surface_resolution;
+    ivec3 cell = ivec3(
+        int(index % surface_resolution),
+        int((index / surface_resolution) % surface_resolution),
+        int(index / plane_size)
+    );
+    const float weights[3] = float[3](1.0, 2.0, 1.0);
+    float weighted_sum = 0.0;
+
+    for (int z = -1; z <= 1; ++z) {
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec3 neighbor = cell + ivec3(x, y, z);
+                if (!in_bounds(neighbor)) continue;
+                float weight = weights[x + 1] *
+                               weights[y + 1] *
+                               weights[z + 1];
+                weighted_sum +=
+                    surface_density_in[flatten(neighbor)] * weight;
+            }
+        }
+    }
+
+    surface_density_out[index] = weighted_sum / 64.0;
+}

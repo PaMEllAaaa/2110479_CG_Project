@@ -1,0 +1,47 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_atomic_float : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+const uint surface_resolution = 40u;
+const uint surface_cell_count =
+    surface_resolution * surface_resolution * surface_resolution;
+
+layout(std430, binding = 8) buffer SurfaceDensityBuffer {
+    float surface_density[];
+};
+
+uint flatten(ivec3 cell) {
+    return uint(cell.x) +
+           uint(cell.y) * surface_resolution +
+           uint(cell.z) * surface_resolution * surface_resolution;
+}
+
+void main() {
+    uint particle_index = gl_GlobalInvocationID.x;
+    if (particle_index >= params.particle_count) return;
+
+    float spacing = 1.0 / float(surface_resolution);
+    vec3 grid_position = particles[particle_index].position / spacing - 0.5;
+    ivec3 base_cell = ivec3(floor(grid_position));
+    vec3 fraction = fract(grid_position);
+
+    for (int z = 0; z <= 1; ++z) {
+        for (int y = 0; y <= 1; ++y) {
+            for (int x = 0; x <= 1; ++x) {
+                ivec3 cell = base_cell + ivec3(x, y, z);
+                if (any(lessThan(cell, ivec3(0))) ||
+                    any(greaterThanEqual(cell, ivec3(surface_resolution)))) {
+                    continue;
+                }
+
+                vec3 axis_weight = mix(vec3(1.0) - fraction, fraction,
+                                       vec3(x, y, z));
+                float weight = axis_weight.x * axis_weight.y * axis_weight.z;
+                atomicAdd(surface_density[flatten(cell)], weight);
+            }
+        }
+    }
+}
