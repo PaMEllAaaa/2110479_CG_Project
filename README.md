@@ -52,6 +52,32 @@ readback. CPU and GPU trajectories/volume estimates also differ, so use these
 figures as a baseline check, not an accuracy result. Both volume values are
 occupied-cell estimates, not validated physical volume conservation.
 
+The flow benchmark accepts an optional Jacobi-iteration count after the grid
+resolution (default `40`). For a pressure-solver ablation, keep the particle
+count, step count, CFL, and grid fixed:
+
+```powershell
+make.bat bench-flow 50000 600 0.1 results\jacobi_20.csv 24 20
+make.bat bench-flow 50000 600 0.1 results\jacobi_50.csv 24 50
+make.bat bench-flow 50000 600 0.1 results\jacobi_100.csv 24 100
+```
+
+The CSV records the iteration count in its metadata and reports Jacobi GPU
+time and pre/post-projection divergence per step.
+
+A first 600-step sweep on the RTX 4060 Laptop GPU produced:
+
+| Jacobi iterations | Jacobi pass (ms) | Total GPU step (ms) | Post-projection divergence RMS | Mean occupied-volume error |
+|---:|---:|---:|---:|---:|
+| 20 | 0.767 | 17.986 | 0.3078 | 10.15% |
+| 50 | 1.939 | 18.312 | 0.0992 | 3.88% |
+| 100 | 3.788 | 19.541 | 0.0319 | 2.42% |
+
+More iterations reduced post-projection divergence and the occupied-cell
+volume-error estimate, at increased Jacobi cost. These are single-run
+diagnostic results; repeat runs are needed for a reliable timing comparison,
+and the volume estimate is not physical volume conservation.
+
 ## Particle preview
 
 Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with

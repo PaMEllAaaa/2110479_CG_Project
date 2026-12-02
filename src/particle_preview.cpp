@@ -122,12 +122,13 @@ public:
   PointRenderer() = default;
 
   void initialize(HWND window, size_t particleCount, uint32_t gridResolution,
-                  bool damBreakBenchmark,
+                  uint32_t pressureIterations, bool damBreakBenchmark,
                   bool renderEnabled, bool collectParticleMetrics,
                   bool enableProfiling, bool enableValidation) {
     window_ = window;
     particleCount_ = particleCount;
     gridResolution_ = gridResolution;
+    pressureIterations_ = pressureIterations;
     gridSpacing_ = 1.0F / static_cast<float>(gridResolution_);
     damBreakBenchmark_ = damBreakBenchmark;
     renderEnabled_ = renderEnabled;
@@ -1798,6 +1799,7 @@ int main(int argc, char **argv) {
 
   size_t count = 50000;
   uint32_t gridResolution = 24;
+  uint32_t pressureIterations = 40;
   bool benchmark = false;
   uint32_t benchmarkSteps = 0;
   float targetCfl = 0.0F;
@@ -1809,15 +1811,26 @@ int main(int argc, char **argv) {
     }
     return static_cast<uint32_t>(parsed);
   };
+  const auto parsePressureIterations = [](const char *argument) {
+    size_t parsedLength = 0;
+    const unsigned long long parsed =
+        std::stoull(argument, &parsedLength);
+    if (parsedLength != std::string(argument).size() ||
+        parsed == 0ULL || parsed > UINT32_MAX) {
+      throw std::invalid_argument("invalid Jacobi iteration count");
+    }
+    return static_cast<uint32_t>(parsed);
+  };
   if (argc > 1 && std::string(argv[1]) == "--help") {
     std::cout << "Usage:\n"
                  "  cg_particle_preview [particle-count] "
                  "[grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
-                 "<target-cfl> <output.csv> [grid-resolution: 24|32|40]\n"
+                 "<target-cfl> <output.csv> [grid-resolution: 24|32|40] "
+                 "[jacobi-iterations]\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
                  "<steps> <target-cfl> <output.csv> "
-                 "[grid-resolution: 24|32|40]\n"
+                 "[grid-resolution: 24|32|40] [jacobi-iterations]\n"
                  "  cg_particle_preview --benchmark-preview <particle-count> "
                  "<frames> <output.csv> [grid-resolution: 24|32|40]\n";
     return 0;
@@ -1851,10 +1864,10 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (mode == "--benchmark" || benchmarkVisible) {
-    if (argc != 6 && argc != 7) {
+    if (argc < 6 || argc > 8) {
       std::cerr << "Usage: cg_particle_preview " << mode
                 << " <particle-count> <steps> <target-cfl> <output.csv> "
-                   "[grid-resolution: 24|32|40]\n";
+                   "[grid-resolution: 24|32|40] [jacobi-iterations]\n";
       return 2;
     }
     try {
@@ -1866,7 +1879,10 @@ int main(int argc, char **argv) {
       benchmarkSteps = static_cast<uint32_t>(parsedSteps);
       targetCfl = std::stof(argv[4]);
       csvPath = argv[5];
-      if (argc == 7) gridResolution = parseGridResolution(argv[6]);
+      if (argc >= 7) gridResolution = parseGridResolution(argv[6]);
+      if (argc == 8) {
+        pressureIterations = parsePressureIterations(argv[7]);
+      }
     } catch (const std::exception &) {
       std::cerr << "Invalid benchmark arguments.\n";
       return 2;
@@ -1922,8 +1938,9 @@ int main(int argc, char **argv) {
                       "cone_obstacle=center_xz:0.20:0.80,radius:0.12,"
                       "base_y:0,height:0.32,grid="
                    << gridResolution << 'x' << gridResolution << 'x'
-                   << gridResolution << ",pressure_iterations=40,"
-                      "particle_count="
+                   << gridResolution
+                   << ",pressure_iterations=" << pressureIterations
+                   << ",particle_count="
                    << count << ",steps=" << benchmarkSteps << '\n'
                    << "# target_cfl=" << targetCfl
                    << ",analytic_initial_volume="
@@ -1974,7 +1991,8 @@ int main(int argc, char **argv) {
   uint32_t completedBenchmarkSteps = 0;
   try {
     PointRenderer renderer;
-    renderer.initialize(window, count, gridResolution, benchmark, renderEnabled,
+    renderer.initialize(window, count, gridResolution, pressureIterations,
+                        benchmark, renderEnabled,
                         benchmark && !sustainedPreviewBenchmark, benchmark,
                         !sustainedPreviewBenchmark);
     double initialEstimatedVolume = 0.0;

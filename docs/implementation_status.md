@@ -253,3 +253,19 @@ and metric readback. CPU/GPU initial occupied-volume estimates matched at
 near target CFL, with maxima of 0.1186. These are preliminary single-run
 performance and diagnostic-quality results, not evidence of physical volume
 conservation or numerical equivalence.
+
+The GPU flow benchmark now accepts an optional Jacobi-iteration argument
+(default 40) after the grid resolution. A 600-step, 50k-particle, CFL-0.1
+sweep on grid `24^3` measured:
+
+| Jacobi iterations | Jacobi GPU time | Total GPU step time | Mean post-projection divergence RMS | Mean occupied-volume error |
+|---:|---:|---:|---:|---:|
+| 20 | 0.767 ms | 17.986 ms | 0.3078 | 10.15% |
+| 50 | 1.939 ms | 18.312 ms | 0.0992 | 3.88% |
+| 100 | 3.788 ms | 19.541 ms | 0.0319 | 2.42% |
+
+The sweep shows lower residual divergence with more solver work. Total frame
+time changes less than the Jacobi pass time because P2G is the dominant pass.
+These are single-run GPU-timestamp results; repeat the sweep before drawing
+performance conclusions. Occupied-cell volume error is a coarse diagnostic,
+not validated physical volume conservation.
