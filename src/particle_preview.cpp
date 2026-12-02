@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -66,44 +68,55 @@ public:
   PointRenderer &operator=(const PointRenderer &) = delete;
   PointRenderer() = default;
 
-  void initialize(HWND window, size_t particleCount) {
+  void initialize(HWND window, size_t particleCount, bool damBreakBenchmark,
+                  bool renderEnabled) {
     window_ = window;
     particleCount_ = particleCount;
+    damBreakBenchmark_ = damBreakBenchmark;
+    renderEnabled_ = renderEnabled;
     createInstanceAndSurface();
     selectDevice();
     createDevice();
-    createSwapchain();
+    if (renderEnabled_) {
+      createSwapchain();
+    }
     createSimulationBuffers();
     createSimulationPipelines();
-    createPipeline();
+    if (renderEnabled_) {
+      createPipeline();
+    }
     createCommandsAndSync();
   }
 
   void draw(float dt) {
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     auto &sim = *static_cast<SimulationParameters *>(mappedParameters_);
-    sim.dt = std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F);
+    sim.dt = damBreakBenchmark_ ? dt : std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F);
     sim.frameCount++;
     uint32_t imageIndex = 0;
-    VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
-                                               imageAvailable_, VK_NULL_HANDLE,
-                                               &imageIndex);
-    if (acquired == VK_ERROR_OUT_OF_DATE_KHR) return;
-    if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
-      checkVk(acquired, "vkAcquireNextImageKHR");
+    if (renderEnabled_) {
+      VkResult acquired = vkAcquireNextImageKHR(
+          device_, swapchain_, UINT64_MAX, imageAvailable_, VK_NULL_HANDLE,
+          &imageIndex);
+      if (acquired == VK_ERROR_OUT_OF_DATE_KHR) return;
+      if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+        checkVk(acquired, "vkAcquireNextImageKHR");
+      }
+    }
 
     checkVk(vkResetFences(device_, 1, &frameFence_), "vkResetFences");
     checkVk(vkResetCommandBuffer(commandBuffer_, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checkVk(vkBeginCommandBuffer(commandBuffer_, &begin), "vkBeginCommandBuffer");
+    vkCmdResetQueryPool(commandBuffer_, timestampQueryPool_, 0, 2);
+    vkCmdWriteTimestamp2(commandBuffer_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                         timestampQueryPool_, 0);
 
     // Makes the CPU-updated simulation parameters visible to the compute pass.
     VkBufferMemoryBarrier2 parameterBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-    parameterBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT |
-                                    VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-    parameterBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT |
-                                     VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    parameterBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    parameterBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
     parameterBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     parameterBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     parameterBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -111,8 +124,16 @@ public:
     parameterBarrier.buffer = parameterBuffer_;
     parameterBarrier.size = sizeof(SimulationParameters);
     VkBufferMemoryBarrier2 particleReuseBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-    particleReuseBarrier.srcStageMask = parameterBarrier.srcStageMask;
-    particleReuseBarrier.srcAccessMask = parameterBarrier.srcAccessMask;
+    particleReuseBarrier.srcStageMask =
+        VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    particleReuseBarrier.srcAccessMask =
+        VK_ACCESS_2_HOST_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    if (renderEnabled_) {
+      particleReuseBarrier.srcStageMask |=
+          VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+      particleReuseBarrier.srcAccessMask |=
+          VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    }
     particleReuseBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     particleReuseBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                                          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
@@ -152,6 +173,7 @@ public:
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups); // Advection
 
+    if (renderEnabled_) {
     // Makes the final particle writes visible to the vertex shader reading the shared SSBO.
     VkMemoryBarrier2 computeToVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     computeToVertex.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -178,17 +200,51 @@ public:
     imageDependency.pImageMemoryBarriers = &imageBarrier;
     vkCmdPipelineBarrier2(commandBuffer_, &imageDependency);
 
+    VkImageMemoryBarrier2 depthBarrier{
+        VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    depthBarrier.srcStageMask =
+        depthInitialized_ ? VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                          : VK_PIPELINE_STAGE_2_NONE;
+    depthBarrier.srcAccessMask =
+        depthInitialized_ ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                          : VK_ACCESS_2_NONE;
+    depthBarrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    depthBarrier.dstAccessMask =
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    depthBarrier.oldLayout = depthInitialized_
+                                 ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                 : VK_IMAGE_LAYOUT_UNDEFINED;
+    depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    depthBarrier.image = depthImage_;
+    depthBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkDependencyInfo depthDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    depthDependency.imageMemoryBarrierCount = 1;
+    depthDependency.pImageMemoryBarriers = &depthBarrier;
+    vkCmdPipelineBarrier2(commandBuffer_, &depthDependency);
+
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = imageViews_[imageIndex];
     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachment.clearValue.color = {{0.008F, 0.016F, 0.035F, 1.0F}};
+    VkRenderingAttachmentInfo depthAttachment{
+        VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depthAttachment.imageView = depthView_;
+    depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.clearValue.depthStencil = {1.0F, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = {{0, 0}, extent_};
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &attachment;
+    rendering.pDepthAttachment = &depthAttachment;
     vkCmdBeginRendering(commandBuffer_, &rendering);
     VkViewport viewport{0.0F, 0.0F, static_cast<float>(extent_.width),
                         static_cast<float>(extent_.height), 0.0F, 1.0F};
@@ -198,8 +254,19 @@ public:
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
+    const std::array<float, 4> camera{
+        0.65F, 0.42F,
+        static_cast<float>(extent_.width) / static_cast<float>(extent_.height),
+        0.0F};
+    vkCmdPushConstants(commandBuffer_, pipelineLayout_,
+                       VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(camera),
+                       camera.data());
     vkCmdDraw(commandBuffer_, static_cast<uint32_t>(particleCount_), 1, 0, 0);
+    constexpr uint32_t obstaclePointsPerFace = 13U * 13U;
+    vkCmdDraw(commandBuffer_, 6U * obstaclePointsPerFace, 1,
+               static_cast<uint32_t>(particleCount_), 0);
     vkCmdEndRendering(commandBuffer_);
+    depthInitialized_ = true;
 
     imageBarrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     imageBarrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -209,33 +276,134 @@ public:
     imageBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier2(commandBuffer_, &imageDependency);
     imageLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    }
+    if (damBreakBenchmark_) {
+      VkBufferMemoryBarrier2 hostBarriers[3]{};
+      const VkBuffer buffers[] = {particleBuffer_, countBuffer_,
+                                  cellTypeBuffer_};
+      const VkDeviceSize sizes[] = {VK_WHOLE_SIZE, VK_WHOLE_SIZE,
+                                    VK_WHOLE_SIZE};
+      for (uint32_t index = 0; index < 3; ++index) {
+        hostBarriers[index] = {
+            VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+        hostBarriers[index].srcStageMask =
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        hostBarriers[index].srcAccessMask =
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        hostBarriers[index].dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        hostBarriers[index].dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        hostBarriers[index].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        hostBarriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        hostBarriers[index].buffer = buffers[index];
+        hostBarriers[index].offset = 0;
+        hostBarriers[index].size = sizes[index];
+      }
+      VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      hostDependency.bufferMemoryBarrierCount = 3;
+      hostDependency.pBufferMemoryBarriers = hostBarriers;
+      vkCmdPipelineBarrier2(commandBuffer_, &hostDependency);
+    }
+    vkCmdWriteTimestamp2(commandBuffer_, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                         timestampQueryPool_, 1);
     checkVk(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait.semaphore = imageAvailable_;
-    wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     command.commandBuffer = commandBuffer_;
     VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    signal.semaphore = renderFinished_[imageIndex];
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
     VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit.waitSemaphoreInfoCount = 1;
-    submit.pWaitSemaphoreInfos = &wait;
+    if (renderEnabled_) {
+      wait.semaphore = imageAvailable_;
+      wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+      signal.semaphore = renderFinished_[imageIndex];
+      signal.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+      submit.waitSemaphoreInfoCount = 1;
+      submit.pWaitSemaphoreInfos = &wait;
+    }
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &command;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = &signal;
+    if (renderEnabled_) {
+      submit.signalSemaphoreInfoCount = 1;
+      submit.pSignalSemaphoreInfos = &signal;
+    }
     checkVk(vkQueueSubmit2(queue_, 1, &submit, frameFence_), "vkQueueSubmit2");
-    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &renderFinished_[imageIndex];
-    present.swapchainCount = 1;
-    present.pSwapchains = &swapchain_;
-    present.pImageIndices = &imageIndex;
-    VkResult result = vkQueuePresentKHR(queue_, &present);
-    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && result != VK_ERROR_OUT_OF_DATE_KHR)
-      checkVk(result, "vkQueuePresentKHR");
+    if (renderEnabled_) {
+      VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+      present.waitSemaphoreCount = 1;
+      present.pWaitSemaphores = &renderFinished_[imageIndex];
+      present.swapchainCount = 1;
+      present.pSwapchains = &swapchain_;
+      present.pImageIndices = &imageIndex;
+      VkResult result = vkQueuePresentKHR(queue_, &present);
+      if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
+          result != VK_ERROR_OUT_OF_DATE_KHR) {
+        checkVk(result, "vkQueuePresentKHR");
+      }
+    }
+  }
+
+  struct BenchmarkMetrics {
+    float maxSpeed = 0.0F;
+    double estimatedFluidVolume = 0.0;
+    double gpuFrameTimeMs = 0.0;
+  };
+
+  uint32_t gridCellCount() const { return gridCellCount_; }
+  uint32_t pressureIterations() const { return pressureIterations_; }
+  const std::string &deviceName() const { return deviceName_; }
+
+  BenchmarkMetrics collectBenchmarkMetrics() const {
+    checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX),
+            "vkWaitForFences");
+    std::array<uint64_t, 2> timestamps{};
+    checkVk(vkGetQueryPoolResults(device_, timestampQueryPool_, 0, 2,
+                                  sizeof(timestamps), timestamps.data(),
+                                  sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT |
+                                      VK_QUERY_RESULT_WAIT_BIT),
+            "vkGetQueryPoolResults");
+    uint64_t timestampDelta = timestamps[1] - timestamps[0];
+    if (timestampValidBits_ < 64U) {
+      timestampDelta &= (uint64_t{1} << timestampValidBits_) - 1U;
+    }
+
+    const auto *particles = static_cast<const Particle *>(mappedParticles_);
+    const auto *gridCounts = static_cast<const uint32_t *>(mappedCounts_);
+    const auto *cellTypes = static_cast<const uint32_t *>(mappedCellTypes_);
+    constexpr double initialDamVolume = 0.30 * 0.56 * 0.76;
+    const double cellVolume = std::pow(1.0 / 24.0, 3.0);
+    const double restParticlesPerCell =
+        static_cast<double>(particleCount_) * cellVolume / initialDamVolume;
+    BenchmarkMetrics metrics;
+    metrics.gpuFrameTimeMs =
+        static_cast<double>(timestampDelta) * timestampPeriodNs_ / 1.0e6;
+    for (size_t index = 0; index < particleCount_; ++index) {
+      const Particle &particle = particles[index];
+      const float x = particle.position[0];
+      const float y = particle.position[1];
+      const float z = particle.position[2];
+      const float vx = particle.velocity[0];
+      const float vy = particle.velocity[1];
+      const float vz = particle.velocity[2];
+      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+          !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) {
+        throw std::runtime_error(
+            "Dam-break benchmark produced a non-finite particle state.");
+      }
+
+      const float speedSquared = vx * vx + vy * vy + vz * vz;
+      metrics.maxSpeed = std::max(metrics.maxSpeed, std::sqrt(speedSquared));
+    }
+
+    for (uint32_t index = 0; index < gridCellCount_; ++index) {
+      if (cellTypes[index] != 1U || gridCounts[index] == 0U) {
+        continue;
+      }
+      const double occupancy = std::min(
+          static_cast<double>(gridCounts[index]) / restParticlesPerCell, 1.0);
+      metrics.estimatedFluidVolume += occupancy * cellVolume;
+    }
+    return metrics;
   }
 
 private:
@@ -249,8 +417,11 @@ private:
   }
 
   void createInstanceAndSurface() {
-    std::vector<const char *> extensions{VK_KHR_SURFACE_EXTENSION_NAME,
-                                         VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    std::vector<const char *> extensions;
+    if (renderEnabled_) {
+      extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+      extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+    }
     uint32_t layerCount = 0;
     vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
     std::vector<VkLayerProperties> availableLayers(layerCount);
@@ -292,11 +463,15 @@ private:
         checkVk(createMessenger(instance_, &debugInfo, nullptr, &debugMessenger_),
                 "vkCreateDebugUtilsMessengerEXT");
     }
-    VkWin32SurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-    surfaceInfo.hinstance = GetModuleHandleW(nullptr);
-    surfaceInfo.hwnd = window_;
-    checkVk(vkCreateWin32SurfaceKHR(instance_, &surfaceInfo, nullptr, &surface_),
-            "vkCreateWin32SurfaceKHR");
+    if (renderEnabled_) {
+      VkWin32SurfaceCreateInfoKHR surfaceInfo{
+          VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+      surfaceInfo.hinstance = GetModuleHandleW(nullptr);
+      surfaceInfo.hwnd = window_;
+      checkVk(vkCreateWin32SurfaceKHR(instance_, &surfaceInfo, nullptr,
+                                      &surface_),
+              "vkCreateWin32SurfaceKHR");
+    }
   }
 
   void selectDevice() {
@@ -305,39 +480,67 @@ private:
     std::vector<VkPhysicalDevice> devices(count);
     checkVk(vkEnumeratePhysicalDevices(instance_, &count, devices.data()), "vkEnumeratePhysicalDevices");
     for (VkPhysicalDevice device : devices) {
+      VkPhysicalDeviceProperties deviceProperties{};
+      vkGetPhysicalDeviceProperties(device, &deviceProperties);
+      if (deviceProperties.apiVersion < VK_API_VERSION_1_3) {
+        continue;
+      }
       uint32_t families = 0;
       vkGetPhysicalDeviceQueueFamilyProperties(device, &families, nullptr);
       std::vector<VkQueueFamilyProperties> properties(families);
       vkGetPhysicalDeviceQueueFamilyProperties(device, &families, properties.data());
       for (uint32_t i = 0; i < families; ++i) {
-        VkBool32 canPresent = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &canPresent);
-        const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+        VkBool32 canPresent = VK_TRUE;
+        if (renderEnabled_) {
+          canPresent = VK_FALSE;
+          checkVk(vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_,
+                                                       &canPresent),
+                  "vkGetPhysicalDeviceSurfaceSupportKHR");
+        }
+        VkQueueFlags required = VK_QUEUE_COMPUTE_BIT;
+        if (renderEnabled_) {
+          required |= VK_QUEUE_GRAPHICS_BIT;
+        }
         if ((properties[i].queueFlags & required) == required && canPresent) {
+          if (properties[i].timestampValidBits == 0) {
+            continue;
+          }
           uint32_t extensionCount=0;
           vkEnumerateDeviceExtensionProperties(device,nullptr,&extensionCount,nullptr);
           std::vector<VkExtensionProperties> extensions(extensionCount);
           vkEnumerateDeviceExtensionProperties(device,nullptr,&extensionCount,extensions.data());
           const bool floatAtomicExtension=std::any_of(extensions.begin(),extensions.end(),[](const auto &e){
             return std::strcmp(e.extensionName,VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)==0;});
+          const bool swapchainExtension = !renderEnabled_ ||
+              std::any_of(extensions.begin(), extensions.end(),
+                          [](const auto &e) {
+                            return std::strcmp(
+                                       e.extensionName,
+                                       VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+                          });
           VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
           VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
           f13.pNext=&atomic;
           VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
           f2.pNext = &f13;
           vkGetPhysicalDeviceFeatures2(device, &f2);
-          if (f13.dynamicRendering && f13.synchronization2 && floatAtomicExtension &&
+          if ((!renderEnabled_ || f13.dynamicRendering) &&
+              f13.synchronization2 && floatAtomicExtension &&
+              swapchainExtension &&
               atomic.shaderBufferFloat32AtomicAdd) {
             physical_ = device;
             queueFamily_ = i;
+            timestampValidBits_ = properties[i].timestampValidBits;
+            timestampPeriodNs_ = deviceProperties.limits.timestampPeriod;
+            deviceName_ = deviceProperties.deviceName;
             return;
           }
         }
       }
     }
     throw std::runtime_error(
-        "No Vulkan 1.3 graphics/present device supports dynamic rendering, "
-        "synchronization2, and shaderBufferFloat32AtomicAdd.");
+        "No compatible Vulkan 1.3 queue with timestamp and "
+        "shaderBufferFloat32AtomicAdd support was found.");
   }
 
   void createDevice() {
@@ -350,15 +553,18 @@ private:
     atomic.shaderBufferFloat32AtomicAdd=VK_TRUE;
     VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features.pNext=&atomic;
-    features.dynamicRendering = VK_TRUE;
+    features.dynamicRendering = renderEnabled_ ? VK_TRUE : VK_FALSE;
     features.synchronization2 = VK_TRUE;
-    const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME};
+    std::vector<const char *> extensions{VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME};
+    if (renderEnabled_) {
+      extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queueInfo;
-    info.enabledExtensionCount = 2;
-    info.ppEnabledExtensionNames = extensions;
+    info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    info.ppEnabledExtensionNames = extensions.data();
     checkVk(vkCreateDevice(physical_, &info, nullptr, &device_), "vkCreateDevice");
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
   }
@@ -405,6 +611,52 @@ private:
       view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       checkVk(vkCreateImageView(device_, &view, nullptr, &imageViews_[i]), "vkCreateImageView");
     }
+    createDepthResources();
+  }
+
+  void createDepthResources() {
+    VkFormatProperties formatProperties{};
+    vkGetPhysicalDeviceFormatProperties(physical_, depthFormat_,
+                                        &formatProperties);
+    if ((formatProperties.optimalTilingFeatures &
+         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0) {
+      throw std::runtime_error(
+          "The selected device does not support D32 depth attachments.");
+    }
+
+    VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = depthFormat_;
+    imageInfo.extent = {extent_.width, extent_.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    checkVk(vkCreateImage(device_, &imageInfo, nullptr, &depthImage_),
+            "vkCreateImage(depth)");
+
+    VkMemoryRequirements requirements{};
+    vkGetImageMemoryRequirements(device_, depthImage_, &requirements);
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex =
+        findMemoryType(requirements.memoryTypeBits,
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    checkVk(vkAllocateMemory(device_, &allocation, nullptr, &depthMemory_),
+            "vkAllocateMemory(depth)");
+    checkVk(vkBindImageMemory(device_, depthImage_, depthMemory_, 0),
+            "vkBindImageMemory(depth)");
+
+    VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    viewInfo.image = depthImage_;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = depthFormat_;
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    checkVk(vkCreateImageView(device_, &viewInfo, nullptr, &depthView_),
+            "vkCreateImageView(depth)");
   }
 
   void createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
@@ -435,11 +687,21 @@ private:
                        particleBuffer_, particleMemory_, &mappedParticles_);
     auto *particles = static_cast<Particle *>(mappedParticles_);
     std::mt19937 random(2110479U);
-    std::uniform_real_distribution<float> position(0.18F, 0.82F);
-    std::uniform_real_distribution<float> velocity(-0.12F, 0.12F);
-    for (size_t i = 0; i < particleCount_; ++i)
-      particles[i] = {{position(random), position(random), position(random), 0.0F},
-                      {velocity(random), velocity(random), velocity(random), 0.0F}};
+    if (damBreakBenchmark_) {
+      std::uniform_real_distribution<float> xPosition(0.12F, 0.42F);
+      std::uniform_real_distribution<float> yPosition(0.12F, 0.68F);
+      std::uniform_real_distribution<float> zPosition(0.12F, 0.88F);
+      for (size_t i = 0; i < particleCount_; ++i) {
+        particles[i] = {{xPosition(random), yPosition(random), zPosition(random), 0.0F},
+                        {0.0F, 0.0F, 0.0F, 0.0F}};
+      }
+    } else {
+      std::uniform_real_distribution<float> position(0.18F, 0.82F);
+      std::uniform_real_distribution<float> velocity(-0.12F, 0.12F);
+      for (size_t i = 0; i < particleCount_; ++i)
+        particles[i] = {{position(random), position(random), position(random), 0.0F},
+                        {velocity(random), velocity(random), velocity(random), 0.0F}};
+    }
     createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                        parameterBuffer_, parameterMemory_, &mappedParameters_);
     *static_cast<SimulationParameters *>(mappedParameters_) =
@@ -474,6 +736,12 @@ private:
     VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout.setLayoutCount = 1;
     layout.pSetLayouts = &descriptorLayout_;
+    VkPushConstantRange cameraRange{};
+    cameraRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    cameraRange.offset = 0;
+    cameraRange.size = sizeof(float) * 4U;
+    layout.pushConstantRangeCount = 1;
+    layout.pPushConstantRanges = &cameraRange;
     checkVk(vkCreatePipelineLayout(device_, &layout, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
     computePipelineLayout_ = pipelineLayout_;
 
@@ -581,6 +849,11 @@ private:
     raster.lineWidth = 1.0F;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_LESS;
     VkPipelineColorBlendAttachmentState blend{};
     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -594,6 +867,7 @@ private:
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &surfaceFormat_;
+    rendering.depthAttachmentFormat = depthFormat_;
     VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     pipeline.pNext = &rendering;
     pipeline.stageCount = 2;
@@ -603,6 +877,7 @@ private:
     pipeline.pViewportState = &viewport;
     pipeline.pRasterizationState = &raster;
     pipeline.pMultisampleState = &samples;
+    pipeline.pDepthStencilState = &depthState;
     pipeline.pColorBlendState = &blending;
     pipeline.pDynamicState = &dynamic;
     pipeline.layout = pipelineLayout_;
@@ -622,19 +897,33 @@ private:
     allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocation.commandBufferCount = 1;
     checkVk(vkAllocateCommandBuffers(device_, &allocation, &commandBuffer_), "vkAllocateCommandBuffers");
-    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &imageAvailable_), "vkCreateSemaphore");
-    renderFinished_.resize(images_.size());
-    for (auto &finished : renderFinished_)
-      checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &finished), "vkCreateSemaphore");
+    if (renderEnabled_) {
+      VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &imageAvailable_),
+              "vkCreateSemaphore(imageAvailable)");
+      renderFinished_.resize(images_.size());
+      for (auto &finished : renderFinished_) {
+        checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &finished),
+                "vkCreateSemaphore(renderFinished)");
+      }
+    }
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     checkVk(vkCreateFence(device_, &fence, nullptr, &frameFence_), "vkCreateFence");
+    VkQueryPoolCreateInfo queryPool{
+        VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    queryPool.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    queryPool.queryCount = 2;
+    checkVk(vkCreateQueryPool(device_, &queryPool, nullptr,
+                              &timestampQueryPool_),
+            "vkCreateQueryPool");
   }
 
   void cleanup() noexcept {
     if (device_) vkDeviceWaitIdle(device_);
     if (device_ && frameFence_) vkDestroyFence(device_, frameFence_, nullptr);
+    if (device_ && timestampQueryPool_)
+      vkDestroyQueryPool(device_, timestampQueryPool_, nullptr);
     for (auto finished : renderFinished_)
       if (device_ && finished) vkDestroySemaphore(device_, finished, nullptr);
     if (device_ && imageAvailable_) vkDestroySemaphore(device_, imageAvailable_, nullptr);
@@ -668,6 +957,9 @@ private:
     if (device_ && pressureAMemory_) vkFreeMemory(device_, pressureAMemory_, nullptr);
     if (device_ && pressureBMemory_) vkFreeMemory(device_, pressureBMemory_, nullptr);
     if (device_ && divergenceMemory_) vkFreeMemory(device_, divergenceMemory_, nullptr);
+    if (device_ && depthView_) vkDestroyImageView(device_, depthView_, nullptr);
+    if (device_ && depthImage_) vkDestroyImage(device_, depthImage_, nullptr);
+    if (device_ && depthMemory_) vkFreeMemory(device_, depthMemory_, nullptr);
     for (auto view : imageViews_) if (device_ && view) vkDestroyImageView(device_, view, nullptr);
     if (device_ && swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     if (device_) vkDestroyDevice(device_, nullptr);
@@ -683,20 +975,30 @@ private:
 
   HWND window_ = nullptr;
   size_t particleCount_ = 0;
+  bool damBreakBenchmark_ = false;
+  bool renderEnabled_ = true;
   uint32_t gridCellCount_ = 0;
-  uint32_t pressureIterations_ = 20;
+  uint32_t pressureIterations_ = 40;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_ = VK_NULL_HANDLE;
   VkDevice device_ = VK_NULL_HANDLE;
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t queueFamily_ = 0;
+  uint32_t timestampValidBits_ = 64;
+  double timestampPeriodNs_ = 1.0;
+  std::string deviceName_;
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkFormat surfaceFormat_ = VK_FORMAT_UNDEFINED;
+  VkFormat depthFormat_ = VK_FORMAT_D32_SFLOAT;
   VkExtent2D extent_{};
   std::vector<VkImage> images_;
   std::vector<VkImageView> imageViews_;
   std::vector<VkImageLayout> imageLayouts_;
+  VkImage depthImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory depthMemory_ = VK_NULL_HANDLE;
+  VkImageView depthView_ = VK_NULL_HANDLE;
+  bool depthInitialized_ = false;
   VkBuffer particleBuffer_ = VK_NULL_HANDLE;
   VkDeviceMemory particleMemory_ = VK_NULL_HANDLE;
   void *mappedParticles_ = nullptr;
@@ -721,6 +1023,7 @@ private:
   VkSemaphore imageAvailable_ = VK_NULL_HANDLE;
   std::vector<VkSemaphore> renderFinished_;
   VkFence frameFence_ = VK_NULL_HANDLE;
+  VkQueryPool timestampQueryPool_ = VK_NULL_HANDLE;
   VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
 };
 
@@ -733,51 +1036,246 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 
 int main(int argc, char **argv) {
   size_t count = 50000;
-  if (argc > 1) {
+  bool benchmark = false;
+  uint32_t benchmarkSteps = 0;
+  float targetCfl = 0.0F;
+  std::filesystem::path csvPath;
+  if (argc > 1 && std::string(argv[1]) == "--help") {
+    std::cout << "Usage:\n"
+                 "  cg_particle_preview [particle-count]\n"
+                 "  cg_particle_preview --benchmark <particle-count> <steps> "
+                 "<target-cfl> <output.csv>\n"
+                 "  cg_particle_preview --benchmark-visible <particle-count> "
+                 "<steps> <target-cfl> <output.csv>\n";
+    return 0;
+  }
+  const std::string mode = argc > 1 ? argv[1] : "";
+  const bool benchmarkVisible = mode == "--benchmark-visible";
+  if (mode == "--benchmark" || benchmarkVisible) {
+    if (argc != 6) {
+      std::cerr << "Usage: cg_particle_preview " << mode
+                << " <particle-count> <steps> <target-cfl> <output.csv>\n";
+      return 2;
+    }
+    try {
+      count = std::stoull(argv[2]);
+      const unsigned long parsedSteps = std::stoul(argv[3]);
+      if (parsedSteps > UINT32_MAX) {
+        throw std::out_of_range("step count");
+      }
+      benchmarkSteps = static_cast<uint32_t>(parsedSteps);
+      targetCfl = std::stof(argv[4]);
+      csvPath = argv[5];
+    } catch (const std::exception &) {
+      std::cerr << "Invalid benchmark arguments.\n";
+      return 2;
+    }
+    if (benchmarkSteps == 0 || !std::isfinite(targetCfl) ||
+        targetCfl <= 0.0F) {
+      std::cerr << "Benchmark steps and target CFL must be positive.\n";
+      return 2;
+    }
+    benchmark = true;
+  } else if (argc > 1) {
     try { count = std::stoull(argv[1]); }
     catch (...) { MessageBoxW(nullptr, L"Usage: cg_particle_preview [particle-count]", L"Invalid argument", MB_ICONERROR); return 2; }
   }
-  if (count == 0 || count > 500000) { MessageBoxW(nullptr, L"Particle count must be 1..500000.", L"Invalid argument", MB_ICONERROR); return 2; }
-  const wchar_t *className = L"CGVulkanPointPreview";
-  HINSTANCE instance = GetModuleHandleW(nullptr);
-  WNDCLASSW wc{};
-  wc.lpfnWndProc = windowProcedure;
-  wc.hInstance = instance;
-  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-  wc.lpszClassName = className;
-  if (!RegisterClassW(&wc)) { MessageBoxW(nullptr, L"Could not register window class.", L"Vulkan Preview", MB_ICONERROR); return 1; }
-  const DWORD windowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-  RECT windowRect{0, 0, 1920, 1080};
-  AdjustWindowRect(&windowRect, windowStyle, FALSE);
-  const int windowWidth = windowRect.right - windowRect.left;
-  const int windowHeight = windowRect.bottom - windowRect.top;
-  const int windowX = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - windowWidth) / 2);
-  const int windowY = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - windowHeight) / 2);
-  HWND window = CreateWindowExW(0, className, L"CG Vulkan Particle Preview",
-      windowStyle, windowX, windowY, windowWidth, windowHeight,
-      nullptr, nullptr, instance, nullptr);
-  if (!window) { MessageBoxW(nullptr, L"Could not create preview window.", L"Vulkan Preview", MB_ICONERROR); return 1; }
-  ShowWindow(window, SW_SHOWDEFAULT);
+  if (count == 0 || count > 500000) {
+    std::cerr << "Particle count must be 1..500000.\n";
+    return 2;
+  }
 
+  std::ofstream benchmarkCsv;
+  if (benchmark) {
+    benchmarkCsv.open(csvPath, std::ios::out | std::ios::trunc);
+    if (!benchmarkCsv) {
+      std::cerr << "Could not open benchmark CSV: " << csvPath.string()
+                << '\n';
+      return 1;
+    }
+    benchmarkCsv << "# scene=3d-dam-break-with-obstacle,domain=1x1x1,"
+                    "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
+                    "obstacle=0.54:0.68,0:0.32,0.34:0.66,"
+                    "grid=24x24x24,pressure_iterations=40,"
+                    "particle_count="
+                 << count << ",steps=" << benchmarkSteps << '\n'
+                 << "# target_cfl=" << targetCfl
+                 << ",analytic_initial_volume=" << 0.30 * 0.56 * 0.76
+                 << ",volume_metric=occupied-cell-density-estimate,"
+                    "bandwidth=estimated-model\n";
+    benchmarkCsv << std::setprecision(9);
+  }
+  const bool renderEnabled = !benchmark || benchmarkVisible;
+  HWND window = nullptr;
+  if (renderEnabled) {
+    const wchar_t *className = L"CGVulkanPointPreview";
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = windowProcedure;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = className;
+    if (!RegisterClassW(&wc)) {
+      MessageBoxW(nullptr, L"Could not register window class.",
+                  L"Vulkan Preview", MB_ICONERROR);
+      return 1;
+    }
+    const DWORD windowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT windowRect{0, 0, 1920, 1080};
+    AdjustWindowRect(&windowRect, windowStyle, FALSE);
+    const int windowWidth = windowRect.right - windowRect.left;
+    const int windowHeight = windowRect.bottom - windowRect.top;
+    const int windowX =
+        std::max(0, (GetSystemMetrics(SM_CXSCREEN) - windowWidth) / 2);
+    const int windowY =
+        std::max(0, (GetSystemMetrics(SM_CYSCREEN) - windowHeight) / 2);
+    window = CreateWindowExW(0, className, L"CG Vulkan Particle Preview",
+                             windowStyle, windowX, windowY, windowWidth,
+                             windowHeight, nullptr, nullptr, instance, nullptr);
+    if (!window) {
+      MessageBoxW(nullptr, L"Could not create preview window.",
+                  L"Vulkan Preview", MB_ICONERROR);
+      return 1;
+    }
+    ShowWindow(window, SW_SHOWDEFAULT);
+  }
+
+  uint32_t completedBenchmarkSteps = 0;
   try {
     PointRenderer renderer;
-    renderer.initialize(window, count);
+    renderer.initialize(window, count, benchmark, renderEnabled);
+    double initialEstimatedVolume = 0.0;
+    if (benchmark) {
+      renderer.draw(0.0F);
+      initialEstimatedVolume =
+          renderer.collectBenchmarkMetrics().estimatedFluidVolume;
+      if (initialEstimatedVolume <= 0.0) {
+        throw std::runtime_error(
+            "Initial voxelized fluid volume estimate is zero.");
+      }
+      benchmarkCsv << "# device=" << renderer.deviceName()
+                   << ",grid_v0=" << initialEstimatedVolume << '\n'
+                   << "step,dt,max_speed,cfl,initial_fluid_volume,"
+                      "estimated_fluid_volume,volume_loss_percent,"
+                      "estimated_memory_bandwidth_GBps,"
+                      "gpu_frame_time_ms,host_wall_time_ms\n";
+      benchmarkCsv.flush();
+    }
     auto previous = std::chrono::steady_clock::now();
     auto fpsStart = previous;
     uint32_t frames = 0;
+    float benchmarkDt = 0.01F;
+    float maxObservedCfl = 0.0F;
+    double maxVolumeErrorPercent = 0.0;
+    double totalCfl = 0.0;
+    uint32_t movingSteps = 0;
+    double totalGpuFrameTimeMs = 0.0;
+    double totalHostWallTimeMs = 0.0;
     MSG message{};
     bool running = true;
+    uint32_t benchmarkStep = 0;
     while (running) {
-      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-        if (message.message == WM_QUIT) { running = false; break; }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+      if (!benchmark || benchmarkVisible) {
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+          if (message.message == WM_QUIT) { running = false; break; }
+          TranslateMessage(&message);
+          DispatchMessageW(&message);
+        }
       }
       if (!running) break;
       auto now = std::chrono::steady_clock::now();
       float dt = std::clamp(std::chrono::duration<float>(now - previous).count(), 0.0F, 0.05F);
       previous = now;
-      renderer.draw(dt);
+      const float stepDt = benchmark ? benchmarkDt : dt;
+      const auto stepStart = std::chrono::steady_clock::now();
+      renderer.draw(stepDt);
+      if (benchmark) {
+        const PointRenderer::BenchmarkMetrics metrics =
+            renderer.collectBenchmarkMetrics();
+        if (!std::isfinite(metrics.gpuFrameTimeMs) ||
+            metrics.gpuFrameTimeMs <= 0.0) {
+          throw std::runtime_error(
+              "Vulkan timestamp query returned an invalid GPU frame time.");
+        }
+        const double volumeLossPercent =
+            100.0 * std::abs(metrics.estimatedFluidVolume -
+                             initialEstimatedVolume) /
+            initialEstimatedVolume;
+        const float cfl = metrics.maxSpeed * stepDt * 24.0F;
+        const double hostWallTimeMs =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - stepStart)
+                .count();
+        constexpr double estimatedBytesPerParticle = 208.0;
+        constexpr double estimatedBaseBytesPerCell = 272.0;
+        constexpr double estimatedBytesPerJacobiCellIteration = 60.0;
+        const double estimatedBytes =
+            static_cast<double>(count) * estimatedBytesPerParticle +
+            static_cast<double>(renderer.gridCellCount()) *
+                (estimatedBaseBytesPerCell +
+                 renderer.pressureIterations() *
+                     estimatedBytesPerJacobiCellIteration);
+        const double estimatedBandwidthGBps =
+            estimatedBytes / (metrics.gpuFrameTimeMs * 1.0e6);
+        benchmarkCsv << (benchmarkStep + 1U) << ',' << stepDt << ','
+                     << metrics.maxSpeed << ',' << cfl << ','
+                     << initialEstimatedVolume << ','
+                     << metrics.estimatedFluidVolume << ','
+                     << volumeLossPercent << ','
+                     << estimatedBandwidthGBps << ','
+                     << metrics.gpuFrameTimeMs << ',' << hostWallTimeMs << '\n';
+        benchmarkCsv.flush();
+        if (!benchmarkCsv) {
+          throw std::runtime_error("Failed while writing benchmark CSV: " +
+                                   csvPath.string());
+        }
+        maxObservedCfl = std::max(maxObservedCfl, cfl);
+        totalCfl += cfl;
+        if (metrics.maxSpeed > 0.0F) {
+          ++movingSteps;
+        }
+        maxVolumeErrorPercent =
+            std::max(maxVolumeErrorPercent, volumeLossPercent);
+        totalGpuFrameTimeMs += metrics.gpuFrameTimeMs;
+        totalHostWallTimeMs += hostWallTimeMs;
+        ++benchmarkStep;
+        completedBenchmarkSteps = benchmarkStep;
+
+        if (benchmarkVisible) {
+          const std::wstring title =
+              L"Dam-break benchmark | " + std::to_wstring(count) +
+              L" particles | step " + std::to_wstring(benchmarkStep) +
+              L"/" + std::to_wstring(benchmarkSteps) + L" | CFL " +
+              std::to_wstring(cfl) + L" | volume error est. " +
+              std::to_wstring(volumeLossPercent) + L"%";
+          SetWindowTextW(window, title.c_str());
+        }
+
+        if (metrics.maxSpeed > 0.0F) {
+          benchmarkDt = std::clamp(targetCfl / (24.0F * metrics.maxSpeed),
+                                   0.0001F, 0.1F);
+        }
+        if (benchmarkStep >= benchmarkSteps) {
+          benchmarkCsv.flush();
+          std::cout << "Dam-break benchmark complete\n"
+                    << "Particles: " << count << '\n'
+                    << "Steps: " << benchmarkSteps << '\n'
+                    << "Target CFL: " << targetCfl << '\n'
+                    << "Mean measured CFL: "
+                    << totalCfl / benchmarkSteps << '\n'
+                    << "Maximum measured CFL: " << maxObservedCfl << '\n'
+                    << "Steps with nonzero particle speed: " << movingSteps
+                    << '/' << benchmarkSteps << '\n'
+                    << "Maximum occupied-cell volume error estimate: "
+                    << maxVolumeErrorPercent << "%\n"
+                    << "Mean GPU frame time: "
+                    << totalGpuFrameTimeMs / benchmarkSteps << " ms\n"
+                    << "Mean host wall time: "
+                    << totalHostWallTimeMs / benchmarkSteps << " ms\n"
+                    << "CSV: " << csvPath.string() << '\n';
+          running = false;
+        }
+      }
       ++frames;
       const float elapsed = std::chrono::duration<float>(now - fpsStart).count();
       if (elapsed >= 1.0F) {
@@ -790,10 +1288,23 @@ int main(int argc, char **argv) {
       }
     }
   } catch (const std::exception &error) {
-    const std::wstring message(error.what(), error.what() + std::strlen(error.what()));
-    MessageBoxW(window, message.c_str(), L"Vulkan preview failed", MB_ICONERROR | MB_OK);
+    if (window != nullptr) {
+      const std::wstring message(error.what(),
+                                 error.what() + std::strlen(error.what()));
+      MessageBoxW(window, message.c_str(), L"Vulkan preview failed",
+                  MB_ICONERROR | MB_OK);
+    } else {
+      std::cerr << "Benchmark failed: " << error.what() << '\n';
+    }
     return 1;
   }
-  DestroyWindow(window);
+  if (window != nullptr) {
+    DestroyWindow(window);
+  }
+  if (benchmark && completedBenchmarkSteps != benchmarkSteps) {
+    std::cerr << "Benchmark stopped early after " << completedBenchmarkSteps
+              << " of " << benchmarkSteps << " steps.\n";
+    return 3;
+  }
   return 0;
 }

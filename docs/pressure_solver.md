@@ -32,9 +32,13 @@ buffers it needs.
 5. Insert a compute-write to compute-read/write dependency before the next
    consumer of the projected grid.
 
-Solid/out-of-grid pressure neighbors use a zero-normal-gradient boundary;
-air neighbors use zero pressure. Cell types must be regenerated/cleared each
-step, populated as fluid by particle-to-grid transfer, and mark container walls
+Solid/out-of-grid pressure neighbors use a zero-normal-gradient boundary.
+Because divergence uses backward differences and projection uses forward
+pressure gradients, only air neighbors in the forward directions contribute a
+zero-pressure diagonal term; an air cell in a backward direction contributes
+no term because its velocity is excluded from divergence.
+Cell types must be regenerated/cleared each step, populated as fluid by
+particle-to-grid transfer, and mark container walls
 and obstacles as solid. Empty cells must not retain old velocity data.
 
 This is the project's initial collocated-grid baseline. It uses backward

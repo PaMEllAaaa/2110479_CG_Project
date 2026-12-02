@@ -20,7 +20,11 @@ void main() {
                 cell.x + 1u == uint(params.grid_size_x) ||
                 cell.y + 1u == uint(params.grid_size_y) ||
                 cell.z + 1u == uint(params.grid_size_z);
-    if (wall) {
+    vec3 cell_center = (vec3(cell) + vec3(0.5)) * params.grid_spacing;
+    bool obstacle =
+        all(greaterThanEqual(cell_center, vec3(0.54, 0.0, 0.34))) &&
+        all(lessThan(cell_center, vec3(0.68, 0.32, 0.66)));
+    if (wall || obstacle) {
         cell_type[index] = 2u;
         grid_velocities[index] = vec3(0.0);
     } else if (grid_counts[index] > 0u) {

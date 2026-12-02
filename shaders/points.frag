@@ -1,7 +1,7 @@
 #version 450
 layout(location = 0) out vec4 out_color;
+layout(location = 0) in vec3 point_color;
 
-// Colors each Vulkan point as a cyan particle.
 void main() {
-    out_color = vec4(0.30, 0.75, 1.0, 1.0);
+    out_color = vec4(point_color, 1.0);
 }

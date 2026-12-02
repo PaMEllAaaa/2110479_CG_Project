@@ -41,6 +41,33 @@ void main() {
     if (next_pos.y <= min_bounds.y || next_pos.y >= max_bounds.y) vel.y = 0.0;
     if (next_pos.z <= min_bounds.z || next_pos.z >= max_bounds.z) vel.z = 0.0;
 
+    const vec3 obstacle_min = vec3(0.54, 0.0, 0.34);
+    const vec3 obstacle_max = vec3(0.68, 0.32, 0.66);
+    bool inside_obstacle =
+        all(greaterThanEqual(next_pos, obstacle_min)) &&
+        all(lessThan(next_pos, obstacle_max));
+    if (inside_obstacle) {
+        if (pos.y >= obstacle_max.y) {
+            next_pos.y = obstacle_max.y + epsilon;
+            vel.y = max(vel.y, 0.0);
+        } else if (pos.x <= obstacle_min.x) {
+            next_pos.x = obstacle_min.x - epsilon;
+            vel.x = min(vel.x, 0.0);
+        } else if (pos.x >= obstacle_max.x) {
+            next_pos.x = obstacle_max.x + epsilon;
+            vel.x = max(vel.x, 0.0);
+        } else if (pos.z <= obstacle_min.z) {
+            next_pos.z = obstacle_min.z - epsilon;
+            vel.z = min(vel.z, 0.0);
+        } else if (pos.z >= obstacle_max.z) {
+            next_pos.z = obstacle_max.z + epsilon;
+            vel.z = max(vel.z, 0.0);
+        } else {
+            next_pos = pos;
+            vel = vec3(0.0);
+        }
+    }
+
     // 6. Write the updated position and velocity back to the global buffer
     particles[index].position = next_pos;
     particles[index].velocity = vel;

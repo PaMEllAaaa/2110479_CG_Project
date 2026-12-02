@@ -102,7 +102,9 @@ def pressure_solve(
                 if neighbor_type == FLUID:
                     pressure_sum += pressure[neighbor_index]
                     diagonal += 1
-                elif neighbor_type == AIR:
+                elif neighbor_type == AIR and offset in (
+                    (1, 0, 0), (0, 1, 0), (0, 0, 1)
+                ):
                     diagonal += 1
 
             if diagonal:
@@ -183,7 +185,9 @@ def pressure_residual_rms(
             if neighbor_type == FLUID:
                 pressure_sum += pressure[neighbor_index]
                 diagonal += 1
-            elif neighbor_type == AIR:
+            elif neighbor_type == AIR and offset in (
+                (1, 0, 0), (0, 1, 0), (0, 0, 1)
+            ):
                 diagonal += 1
 
         if diagonal:
@@ -344,6 +348,17 @@ class PressureSolverTest(unittest.TestCase):
             divergence_values, with_air_neighbor, dimensions, iterations=1
         )
         self.assertAlmostEqual(air_pressure[center], -2.0 / DT)
+
+        with_negative_air_neighbor = all_solid[:]
+        negative_air_neighbor = flatten(0, 1, 1, dimensions)
+        with_negative_air_neighbor[negative_air_neighbor] = AIR
+        negative_air_pressure = pressure_solve(
+            divergence_values,
+            with_negative_air_neighbor,
+            dimensions,
+            iterations=1,
+        )
+        self.assertEqual(negative_air_pressure[center], 0.0)
 
     def test_nonfluid_pressure_and_velocity_are_not_updated(self):
         dimensions = (3, 3, 3)
