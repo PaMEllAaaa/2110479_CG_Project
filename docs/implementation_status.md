@@ -6,26 +6,28 @@ step at that scale on a consumer GPU.
 
 ## Implemented integration and checks
 
-- The Windows preview dispatches grid clear -> P2G -> grid normalization ->
-  divergence -> pressure clear -> 40 ping-pong Jacobi iterations -> velocity
-  projection -> G2P -> advection. Visible mode then splats the current particle
-  positions into a 40^3 density field, blurs it, and extracts a triangle mesh
-  with a GPU marching-cubes surface pass.
+- The Windows preview dispatches grid clear -> particle binning -> cell-centric
+  P2G gather -> grid normalization -> divergence -> pressure clear -> 40
+  ping-pong Jacobi iterations -> velocity projection -> G2P -> advection.
+  Visible mode then splats current particle positions into a 40^3 density
+  field, blurs it, and extracts a triangle mesh with a GPU marching-cubes pass.
 - The mesh uses density-gradient normals and an opaque lit material. A static
   environment mesh supplies the floor, two open boundary walls, a solid orange
   cube, and an upright cone; water refraction and a skybox are not implemented.
 - GPU barriers order all dependent simulation, density, extraction, indirect
   draw, and vertex-read operations. There is no per-frame particle readback or
   CPU mesh upload.
-- P2G's float atomic add is gated on `VK_EXT_shader_atomic_float` and
-  `shaderBufferFloat32AtomicAdd`; unsupported devices are rejected during
+- P2G uses integer atomics to build per-cell linked lists; the gather pass
+  writes velocity and weights without floating-point atomics. Surface-density
+  splatting still requires `VK_EXT_shader_atomic_float` and
+  `shaderBufferFloat32AtomicAdd`, so unsupported devices are rejected during
   physical-device selection.
 - `particle_advection.comp` advances 50,000 particles for 120 steps on the GPU.
 - The first GPU particle is compared with a CPU reference, all GPU positions are
   checked for finite in-bounds coordinates, and Vulkan validation is enabled by
   default.
-- CMake compiles the existing P2G, G2P, advection, divergence, pressure-clear,
-  Jacobi, and velocity-projection shaders.
+- CMake compiles the P2G binning and gather, G2P, advection, divergence,
+  pressure-clear, Jacobi, and velocity-projection shaders.
 
 ## Current result
 
@@ -65,21 +67,22 @@ RTX 4060 Laptop GPU:
 - Estimated bandwidth model: mean 2.31 GB/s. This is not a hardware-counter
   measurement.
 
-The volume estimate uses the P2G cell counts, caps each cell's occupancy at its
-rest-density estimate. It obtains `V0` from an unadvanced initial-state P2G
-pass using that same grid estimator, then compares each `Vt` using
+The volume estimate uses the P2G cell counts and caps each cell's occupancy at
+its rest-density estimate. It obtains `V0` from an unadvanced initial-state
+P2G pass using that same grid estimator, then compares each `Vt` using
 `abs(Vt - V0) / V0 * 100`. It is a useful diagnostic for this coarse grid, not
-a validated free-surface volume measurement. That baseline did **not** meet the proposal's CFL=5 or volume-loss criteria and
-must not be presented as a successful FLIP/ST-FLIP evaluation.
+a validated free-surface volume measurement. That baseline did **not** meet
+the proposal's CFL=5 or volume-loss criteria and must not be presented as a
+successful FLIP/ST-FLIP evaluation.
 
-The current MAC-grid solver was then run at 50,000 particles. At target CFL 0.1
-for 600 steps, measured CFL averaged 0.0993 (maximum 0.1186), particles remained
-moving for all 600 steps, and the maximum occupied-cell volume error estimate
-was 12.24%. Mean GPU time was 30.67 ms/step and host wall time was 101.24
-ms/step. Final particle mean was `(x,y,z) = (0.622, 0.139, 0.523)`, consistent
-with the dam spreading across the floor. This is a substantial improvement
-over the old CFL-5 run, but still does not establish physical accuracy or meet
-the 60-FPS target.
+Before the P2G mask optimization, the MAC-grid solver was run at 50,000
+particles. At target CFL 0.1 for 600 steps, measured CFL averaged 0.0993
+(maximum 0.1186), particles remained moving for all 600 steps, and the maximum
+occupied-cell volume error estimate was 12.24%. Mean GPU time was 30.67
+ms/step and host wall time was 101.24 ms/step. Final particle mean was
+`(x,y,z) = (0.622, 0.139, 0.523)`, consistent with the dam spreading across
+the floor. This is a substantial improvement over the old CFL-5 run, but
+still does not establish physical accuracy or meet the 60-FPS target.
 
 ```powershell
 build\Release\cg_particle_preview.exe --benchmark 50000 600 0.1 results\dam_break_cfl01.csv
@@ -89,14 +92,81 @@ At target CFL 1, the 120-step run reached a maximum measured CFL of 1.23 and
 48.36% maximum occupied-cell volume error. Larger target CFL values are
 therefore unsuitable for flow-quality validation with this coarse solver.
 
-The new `--benchmark-preview` mode disables validation and per-frame particle
+Grid clear now computes the static wall/obstacle mask once per grid cell, and
+P2G reuses that mask instead of retesting obstacle geometry for every face
+contribution. The flow diagnostic at target CFL 0.1 for 600 steps reported
+12.21% maximum occupied-cell volume error, close to the pre-optimization 12.24%
+estimate; this remains a coarse diagnostic, not validated volume conservation.
+
+The `--benchmark-preview` mode disables validation and per-frame particle
 readback, warms up for 120 frames, then measures a sustained visible run with
-per-pass GPU timestamps. On this session's display, 50,000 particles over 600
-measured frames produced a `1540x941` swapchain, 50.22 effective host FPS,
-19.23 ms mean GPU frame time (20.40 ms p95), and 16.19 ms mean P2G time. This
-identifies P2G as the dominant measured pass, but **is not a 1080p result**:
-the window system limited the swapchain extent. Re-run on a display reporting
-exactly `1920x1080` before comparing against the proposal's 16.6 ms target.
+per-pass GPU timestamps. Two 50,000-particle, 600-frame runs on this session's
+`1540x941` swapchain measured 5.81-6.37 ms mean GPU frame time and 4.29-4.42 ms
+mean P2G time, compared with 19.23 ms and 16.19 ms before the optimization.
+Host-loop throughput was 145.8-156.7 FPS, but this is not display scanout FPS
+and **is not a 1080p result**. Re-run on a display reporting exactly
+`1920x1080` before comparing against the proposal's 16.6 ms target.
+
+Before the cell-linked gather implementation, a 500,000-particle, 60-frame
+visible run on the `1540x941` swapchain measured 115.46 ms mean GPU frame time
+(8.61 host-loop FPS), with scatter P2G alone at 100.16 ms. G2P and advection
+took about 14.16 ms combined; all surface and draw passes together stayed
+below 0.4 ms. Caching valid-face masks in the scatter shader did not produce a
+meaningful improvement. These historical measurements motivated replacing
+floating-point scatter atomics with a binned gather pass.
+
+The preview now accepts an optional final grid resolution of 24, 32, or 40.
+A same-session 60-frame sweep at 500k measured:
+
+| Grid | Mean GPU frame | P2G | Host-loop throughput |
+|---|---:|---:|---:|
+| `24^3` | 204.48 ms | 183.26 ms | 4.87 FPS |
+| `32^3` | 166.76 ms | 145.31 ms | 5.97 FPS |
+| `40^3` | 203.64 ms | 182.10 ms | 4.90 FPS |
+
+This historical scatter sweep suggested `32^3` might reduce P2G contention.
+Results varied substantially from an earlier `24^3` run (115.46 ms mean GPU
+frame, 100.16 ms P2G); the default remains `24^3`, and higher resolutions
+change cell spacing and need flow-quality validation before being used for
+reported results.
+
+The current P2G bins each particle into a linked list using integer atomics,
+then launches one gather invocation per grid cell. This removes contended
+floating-point atomics from velocity transfer but still uses integer atomics
+for list insertion and occupancy counts. On the same `1540x941` swapchain, the
+500,000-particle, 60-frame preview measured:
+
+| Grid | Bin pass | Gather pass | Mean GPU frame | Host-loop throughput |
+|---|---:|---:|---:|---:|
+| `24^3` | 4.95 ms | 58.43 ms | 79.96 ms | 12.41 FPS |
+| `32^3` | 1.75 ms | 28.00 ms | 45.03 ms | 21.89 FPS |
+| `40^3` | 4.57 ms | 23.58 ms | 45.82 ms | 21.46 FPS |
+
+Compared with the preceding scatter sweep, `32^3` improved total GPU frame
+time by about 3.7x in these samples. It remains well below 60 FPS at 500k;
+P2G gather is still the largest pass. Runs varied with GPU clocks, and these
+are diagnostic measurements, not 1080p results.
+
+At 50,000 particles and the default `24^3` grid, a 600-frame run measured
+6.66 ms mean GPU frame time (137.9 host-loop FPS); binning was 0.59 ms and
+gather was 4.10 ms, or 4.69 ms combined. The preceding scatter runs measured
+5.81-6.37 ms total and 4.29-4.42 ms P2G, so gather is comparable and still
+above 60 FPS in this `1540x941` test, but it does not demonstrate a
+performance improvement at 50k.
+
+A 10-step, 500,000-particle flow smoke test at target CFL 0.1 on `32^3`
+completed with maximum measured CFL 0.120661 and maximum occupied-cell volume
+error estimate 0.0457%; all 10 steps had moving particles. This is only a
+short regression check, not validation of long-run stability or volume
+conservation.
+
+For visual wetting, marching-cubes vertices within `0.08` world units of
+container walls or obstacles are blended toward the nearest collider surface,
+and their normals are made tangent to that surface where possible. This is a
+render-only contact treatment; it does not add physical wetting forces or
+change particle motion. Surface density uses a wider five-tap binomial filter
+before extraction to reduce particle-scale lumps; the filter renormalizes at
+the grid boundary.
 
 ## Solver scope and remaining proposal validation
 
@@ -107,7 +177,9 @@ stored at cell centers. G2P blends a 95% FLIP velocity delta with a 5% PIC
 sample; pre-force face velocities are retained to calculate the delta.
 ST-FLIP temporal transfer and an integrated GPU pressure-residual measurement
 are not implemented.
-The estimated bandwidth must be replaced with hardware performance counters
-when available. Density-profile error, a physically validated volume metric,
-Standard FLIP-vs-ST-FLIP comparison, and 50k-500k full-step benchmarks remain
-unmeasured.
+The benchmark bandwidth model now accounts for up to 54 neighboring-bin
+candidate visits per particle at 36 logical bytes per visit, in addition to
+the prior per-particle estimate. It remains a logical traffic estimate, not a
+hardware-counter measurement. Density-profile error, a physically validated
+volume metric, Standard FLIP-vs-ST-FLIP comparison, sustained 1080p results,
+and long-run 500k quality benchmarks remain unmeasured.

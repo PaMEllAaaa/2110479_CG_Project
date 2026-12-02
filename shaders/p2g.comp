@@ -1,62 +1,58 @@
 #version 450
-#define USE_FLOAT_ATOMIC
-
-// enable Extension for Float Atomic Add (if any)
-#extension GL_EXT_shader_atomic_float : enable
-
-// In case Build (e.g. glslang) support include file
-// If not suppport, bring 3 structs from common.glsl here
+#extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-#include "obstacles.glsl"
 
-// Set Workgroup size (processing 256 particles/group)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// Counts particle contributions so a later pass can normalize the grid.
-layout(std430, binding = 7) buffer GridCountBuffer {
-    uint grid_counts[];
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
 };
 
-layout(std430, binding = 13) buffer GridWeightBuffer {
+layout(std430, binding = 13) writeonly buffer GridWeightBuffer {
     vec4 grid_weights[];
 };
 
-int getGridIndex(ivec3 cell) {
-    return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
+layout(std430, binding = 14) readonly buffer CellHeadBuffer {
+    uint cell_heads[];
+};
+
+layout(std430, binding = 15) readonly buffer ParticleNextBuffer {
+    uint particle_next[];
+};
+
+layout(std430, binding = 16) readonly buffer P2GWeightSumBuffer {
+    vec4 p2g_weight_sums[];
+};
+
+uint flatten(ivec3 cell) {
+    return uint(cell.x) +
+           uint(cell.y) * uint(params.grid_size_x) +
+           uint(cell.z) * uint(params.grid_size_x) *
+               uint(params.grid_size_y);
 }
 
-bool inBounds(ivec3 cell) {
+bool in_bounds(ivec3 cell) {
     return all(greaterThanEqual(cell, ivec3(0))) &&
            all(lessThan(cell, ivec3(params.grid_size_x,
                                     params.grid_size_y,
                                     params.grid_size_z)));
 }
 
-bool isSolidCell(ivec3 cell) {
-    if (!inBounds(cell) || cell.x == 0 || cell.y == 0 || cell.z == 0 ||
-        cell.x + 1 == params.grid_size_x ||
-        cell.y + 1 == params.grid_size_y ||
-        cell.z + 1 == params.grid_size_z) {
-        return true;
-    }
-    vec3 center = (vec3(cell) + vec3(0.5)) * params.grid_spacing;
-    return insideObstacle(center);
-}
-
-bool canReceiveWeight(ivec3 cell, int axis) {
+bool can_receive_weight(ivec3 cell, int axis) {
     ivec3 neighbor = cell;
     neighbor[axis] += 1;
-    return inBounds(cell) && inBounds(neighbor) &&
-           !isSolidCell(cell) && !isSolidCell(neighbor);
+    return in_bounds(cell) && in_bounds(neighbor) &&
+           cell_type[flatten(cell)] != 2u &&
+           cell_type[flatten(neighbor)] != 2u;
 }
 
-vec3 componentOffset(int axis) {
+vec3 component_offset_float(int axis) {
     if (axis == 0) return vec3(1.0, 0.5, 0.5);
     if (axis == 1) return vec3(0.5, 1.0, 0.5);
     return vec3(0.5, 0.5, 1.0);
 }
 
-float interpolationWeight(vec3 fraction, ivec3 corner) {
+float interpolation_weight(vec3 fraction, ivec3 corner) {
     return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
            (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
            (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
@@ -64,70 +60,67 @@ float interpolationWeight(vec3 fraction, ivec3 corner) {
 
 void main() {
     uint index = gl_GlobalInvocationID.x;
-    if (index >= params.particle_count) return;
+    uint cell_count = uint(params.grid_size_x) *
+                      uint(params.grid_size_y) *
+                      uint(params.grid_size_z);
+    if (index >= cell_count) return;
 
-    vec3 pos = particles[index].position;
-    vec3 vel = particles[index].velocity;
-    ivec3 occupancy_cell = ivec3(pos / params.grid_spacing);
-    if (isSolidCell(occupancy_cell)) {
-        float nearest_distance = 1e30;
-        occupancy_cell = ivec3(-1);
+    uint plane = uint(params.grid_size_x) * uint(params.grid_size_y);
+    ivec3 cell = ivec3(
+        int(index % uint(params.grid_size_x)),
+        int((index / uint(params.grid_size_x)) % uint(params.grid_size_y)),
+        int(index / plane));
+
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!can_receive_weight(cell, axis)) {
+            grid_velocities[index][axis] = 0.0;
+            grid_weights[index][axis] = 0.0;
+            continue;
+        }
+
+        float velocity_sum = 0.0;
+        float weight_sum = 0.0;
         for (int z = -1; z <= 1; ++z) {
             for (int y = -1; y <= 1; ++y) {
                 for (int x = -1; x <= 1; ++x) {
-                    ivec3 candidate =
-                        ivec3(pos / params.grid_spacing) + ivec3(x, y, z);
-                    if (isSolidCell(candidate)) continue;
-                    vec3 center =
-                        (vec3(candidate) + vec3(0.5)) * params.grid_spacing;
-                    float distance_squared = dot(center - pos, center - pos);
-                    if (distance_squared < nearest_distance) {
-                        nearest_distance = distance_squared;
-                        occupancy_cell = candidate;
+                    ivec3 bin_offset = ivec3(x, y, z);
+                    if (bin_offset[axis] < 0 ||
+                        bin_offset[axis] > 1) {
+                        continue;
+                    }
+                    ivec3 bin_cell = cell + bin_offset;
+                    if (!in_bounds(bin_cell)) continue;
+
+                    uint particle_index = cell_heads[flatten(bin_cell)];
+                    while (particle_index != 0xffffffffu) {
+                        vec3 position = particles[particle_index].position;
+                        vec3 grid_position =
+                            position / params.grid_spacing -
+                            component_offset_float(axis);
+                        ivec3 base_cell = ivec3(floor(grid_position));
+                        ivec3 corner = cell - base_cell;
+                        if (all(greaterThanEqual(corner, ivec3(0))) &&
+                            all(lessThanEqual(corner, ivec3(1)))) {
+                            float particle_weight_sum =
+                                p2g_weight_sums[particle_index][axis];
+                            if (particle_weight_sum > 0.0) {
+                                float weight =
+                                    interpolation_weight(
+                                        fract(grid_position), corner) /
+                                    particle_weight_sum;
+                                velocity_sum +=
+                                    particles[particle_index].velocity[axis] *
+                                    weight;
+                                weight_sum += weight;
+                            }
+                        }
+                        particle_index = particle_next[particle_index];
                     }
                 }
             }
         }
-    }
-    if (!inBounds(occupancy_cell)) return;
-    atomicAdd(grid_counts[getGridIndex(occupancy_cell)], 1u);
 
-    for (int axis = 0; axis < 3; ++axis) {
-        vec3 grid_position =
-            pos / params.grid_spacing - componentOffset(axis);
-        ivec3 base_cell = ivec3(floor(grid_position));
-        vec3 fraction = fract(grid_position);
-        float valid_weight_sum = 0.0;
-        for (int z = 0; z < 2; ++z) {
-            for (int y = 0; y < 2; ++y) {
-                for (int x = 0; x < 2; ++x) {
-                    ivec3 corner = ivec3(x, y, z);
-                    ivec3 cell = base_cell + corner;
-                    if (canReceiveWeight(cell, axis)) {
-                        valid_weight_sum +=
-                            interpolationWeight(fraction, corner);
-                    }
-                }
-            }
-        }
-
-        if (valid_weight_sum <= 0.0) continue;
-        for (int z = 0; z < 2; ++z) {
-            for (int y = 0; y < 2; ++y) {
-                for (int x = 0; x < 2; ++x) {
-                    ivec3 corner = ivec3(x, y, z);
-                    ivec3 cell = base_cell + corner;
-                    if (!canReceiveWeight(cell, axis)) continue;
-                    float weight =
-                        interpolationWeight(fraction, corner) /
-                        valid_weight_sum;
-                    if (weight <= 0.0) continue;
-                    int grid_index = getGridIndex(cell);
-                    atomicAdd(grid_velocities[grid_index][axis],
-                              vel[axis] * weight);
-                    atomicAdd(grid_weights[grid_index][axis], weight);
-                }
-            }
-        }
+        grid_velocities[index][axis] = velocity_sum;
+        grid_weights[index][axis] = weight_sum;
     }
 }

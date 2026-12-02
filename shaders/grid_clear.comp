@@ -1,19 +1,33 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#include "obstacles.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, binding = 6) writeonly buffer CellTypeBuffer { uint cell_type[]; };
 layout(std430, binding = 7) buffer GridCountBuffer { uint grid_counts[]; };
 layout(std430, binding = 13) buffer GridWeightBuffer { vec4 grid_weights[]; };
+layout(std430, binding = 14) writeonly buffer CellHeadBuffer {
+    uint cell_heads[];
+};
 
 // Clears per-step grid accumulators and initializes all cells as air.
 void main() {
     uint count = uint(params.grid_size_x) * uint(params.grid_size_y) * uint(params.grid_size_z);
     uint index = gl_GlobalInvocationID.x;
     if (index >= count) return;
+    uint plane = uint(params.grid_size_x) * uint(params.grid_size_y);
+    uvec3 cell = uvec3(index % uint(params.grid_size_x),
+                       (index / uint(params.grid_size_x)) % uint(params.grid_size_y),
+                       index / plane);
+    bool wall = cell.x == 0u || cell.y == 0u || cell.z == 0u ||
+                cell.x + 1u == uint(params.grid_size_x) ||
+                cell.y + 1u == uint(params.grid_size_y) ||
+                cell.z + 1u == uint(params.grid_size_z);
+    vec3 center = (vec3(cell) + vec3(0.5)) * params.grid_spacing;
     grid_velocities[index] = vec3(0.0);
     grid_counts[index] = 0u;
     grid_weights[index] = vec4(0.0);
-    cell_type[index] = 0u;
+    cell_type[index] = wall || insideObstacle(center) ? 2u : 0u;
+    cell_heads[index] = 0xffffffffu;
 }

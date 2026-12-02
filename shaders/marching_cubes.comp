@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#include "obstacles.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -78,6 +79,139 @@ vec3 density_gradient(ivec3 cell) {
         density_at(cell + ivec3(0, 0, 1)) -
             density_at(cell - ivec3(0, 0, 1))
     );
+}
+
+void consider_surface(
+    vec3 position,
+    vec3 candidate,
+    vec3 candidate_normal,
+    inout float nearest_distance,
+    inout vec3 nearest_position,
+    inout vec3 nearest_normal
+) {
+    float candidate_distance = distance(position, candidate);
+    if (candidate_distance < nearest_distance) {
+        nearest_distance = candidate_distance;
+        nearest_position = candidate;
+        nearest_normal = candidate_normal;
+    }
+}
+
+vec3 closest_cube_surface(vec3 position, out vec3 surface_normal) {
+    vec3 closest = clamp(position, cube_min, cube_max);
+    if (all(greaterThanEqual(position, cube_min)) &&
+        all(lessThanEqual(position, cube_max))) {
+        vec3 to_min = position - cube_min;
+        vec3 to_max = cube_max - position;
+        float nearest_distance = to_min.x;
+        closest = vec3(cube_min.x, position.yz);
+        surface_normal = vec3(-1.0, 0.0, 0.0);
+        if (to_max.x < nearest_distance) {
+            nearest_distance = to_max.x;
+            closest = vec3(cube_max.x, position.yz);
+            surface_normal = vec3(1.0, 0.0, 0.0);
+        }
+        if (to_min.y < nearest_distance) {
+            nearest_distance = to_min.y;
+            closest = vec3(position.x, cube_min.y, position.z);
+            surface_normal = vec3(0.0, -1.0, 0.0);
+        }
+        if (to_max.y < nearest_distance) {
+            nearest_distance = to_max.y;
+            closest = vec3(position.x, cube_max.y, position.z);
+            surface_normal = vec3(0.0, 1.0, 0.0);
+        }
+        if (to_min.z < nearest_distance) {
+            nearest_distance = to_min.z;
+            closest = vec3(position.xy, cube_min.z);
+            surface_normal = vec3(0.0, 0.0, -1.0);
+        }
+        if (to_max.z < nearest_distance) {
+            closest = vec3(position.xy, cube_max.z);
+            surface_normal = vec3(0.0, 0.0, 1.0);
+        }
+    } else {
+        vec3 offset = position - closest;
+        surface_normal = length(offset) > 1e-8
+                             ? normalize(offset)
+                             : vec3(0.0, 1.0, 0.0);
+    }
+    return closest;
+}
+
+vec3 closest_cone_surface(vec3 position, out vec3 surface_normal) {
+    vec2 radial = position.xz - cone_center;
+    float radial_distance = length(radial);
+    vec2 radial_direction =
+        radial_distance > 1e-8 ? radial / radial_distance : vec2(1.0, 0.0);
+    vec2 query = vec2(radial_distance, position.y - cone_base_y);
+
+    vec2 base_point = vec2(clamp(radial_distance, 0.0, cone_radius), 0.0);
+    vec2 side_start = vec2(cone_radius, 0.0);
+    vec2 side_direction = vec2(-cone_radius, cone_height);
+    float side_amount = clamp(
+        dot(query - side_start, side_direction) /
+            dot(side_direction, side_direction),
+        0.0, 1.0);
+    vec2 side_point = side_start + side_amount * side_direction;
+
+    if (distance(query, base_point) < distance(query, side_point)) {
+        surface_normal = vec3(0.0, -1.0, 0.0);
+        return vec3(cone_center + radial_direction * base_point.x,
+                    cone_base_y);
+    }
+
+    surface_normal = normalize(vec3(
+        radial_direction.x, cone_radius / cone_height,
+        radial_direction.y));
+    return vec3(cone_center + radial_direction * side_point.x,
+                cone_base_y + side_point.y);
+}
+
+void apply_wetting(inout vec3 position, inout vec3 normal) {
+    float nearest_distance = 1e30;
+    vec3 nearest_position = position;
+    vec3 nearest_normal = vec3(0.0, 1.0, 0.0);
+
+    consider_surface(position, vec3(0.0, position.yz), vec3(1.0, 0.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(1.0, position.yz), vec3(-1.0, 0.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.x, 0.0, position.z),
+                     vec3(0.0, 1.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.x, 1.0, position.z),
+                     vec3(0.0, -1.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.xy, 0.0), vec3(0.0, 0.0, 1.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.xy, 1.0), vec3(0.0, 0.0, -1.0),
+                     nearest_distance, nearest_position, nearest_normal);
+
+    vec3 obstacle_normal;
+    vec3 cube_surface = closest_cube_surface(position, obstacle_normal);
+    consider_surface(position, cube_surface, obstacle_normal,
+                     nearest_distance, nearest_position, nearest_normal);
+    vec3 cone_surface = closest_cone_surface(position, obstacle_normal);
+    consider_surface(position, cone_surface, obstacle_normal,
+                     nearest_distance, nearest_position, nearest_normal);
+
+    const float contact_distance = 0.045;
+    const float contact_band = 0.08;
+    float contact_weight =
+        1.0 - smoothstep(contact_distance, contact_band, nearest_distance);
+    if (contact_weight <= 0.0) return;
+
+    position = mix(position, nearest_position + nearest_normal * 0.002,
+                   contact_weight);
+    vec3 tangent_normal =
+        normal - dot(normal, nearest_normal) * nearest_normal;
+    if (dot(tangent_normal, tangent_normal) > 1e-8) {
+        normal = normalize(mix(normal, normalize(tangent_normal),
+                               contact_weight));
+    } else {
+        normal = nearest_normal;
+    }
 }
 
 void connect_edges(
@@ -194,6 +328,7 @@ void main() {
         edge_normal[edge] = length(gradient) > 1e-8
                                 ? -normalize(gradient)
                                 : vec3(0.0, 1.0, 0.0);
+        apply_wetting(edge_position[edge], edge_normal[edge]);
     }
 
     int loop_edges[12];

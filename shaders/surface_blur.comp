@@ -37,22 +37,24 @@ void main() {
         int((index / surface_resolution) % surface_resolution),
         int(index / plane_size)
     );
-    const float weights[3] = float[3](1.0, 2.0, 1.0);
+    const float weights[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
     float weighted_sum = 0.0;
+    float weight_sum = 0.0;
 
-    for (int z = -1; z <= 1; ++z) {
-        for (int y = -1; y <= 1; ++y) {
-            for (int x = -1; x <= 1; ++x) {
+    for (int z = -2; z <= 2; ++z) {
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
                 ivec3 neighbor = cell + ivec3(x, y, z);
                 if (!in_bounds(neighbor)) continue;
-                float weight = weights[x + 1] *
-                               weights[y + 1] *
-                               weights[z + 1];
+                float weight = weights[x + 2] *
+                               weights[y + 2] *
+                               weights[z + 2];
                 weighted_sum +=
                     surface_density_in[flatten(neighbor)] * weight;
+                weight_sum += weight;
             }
         }
     }
 
-    surface_density_out[index] = weighted_sum / 64.0;
+    surface_density_out[index] = weighted_sum / weight_sum;
 }

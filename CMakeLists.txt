@@ -102,6 +102,7 @@ add_dependencies(cg_fluid_headless cg_fluid_shaders)
 set(CG_SIMULATION_SHADER_SOURCES
     shaders/particle_advection.comp
     shaders/grid_clear.comp
+    shaders/p2g_bin.comp
     shaders/grid_normalize.comp
     shaders/p2g.comp
     shaders/g2p.comp

@@ -10,18 +10,30 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
+The `make.bat` helper wraps common Windows tasks:
+
+```powershell
+make.bat build
+make.bat test
+make.bat preview 500000 32
+make.bat bench-preview 500000 60 results\sustained_preview_500k_32.csv 32
+```
+
+Run `make.bat help` for flow and visible benchmark commands.
+
 ## Particle preview
 
 Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with
 50,000 deterministic particles. Pass another count (from 1 to 500,000) as the
-first argument to change the particle count. The preview uses a Vulkan 1.3
-swapchain and dynamic rendering. Each frame runs the 24^3 simulation grid
-(grid clear, P2G, normalization, divergence, pressure solve, projection, G2P,
-and advection), then splats particle positions into a 40^3 density field,
-smooths it, and extracts a triangle surface on the GPU. The opaque water mesh
-uses density-gradient normals and simple lighting; it is a surface-rendering
-baseline, not a refractive water material. `VK_EXT_shader_atomic_float` is
-required for P2G and density splatting. The window title reports the combined
+first argument and optionally choose grid resolution `24`, `32`, or `40` as
+the second. The preview uses a Vulkan 1.3 swapchain and dynamic rendering.
+Each frame bins particles into cell-linked lists, gathers their contributions
+to the simulation grid, solves pressure, and updates particles. It then splats
+positions into a separate 40^3 density field, smooths it, and extracts a
+triangle surface on the GPU. The opaque water mesh uses density-gradient
+normals and simple lighting; it is a surface-rendering baseline, not a
+refractive water material. `VK_EXT_shader_atomic_float` is required for
+surface-density splatting. The window title reports the combined
 simulation-and-render frame rate.
 
 ## Vulkan checks
@@ -37,7 +49,9 @@ renders its output. Particle velocity is transferred to and from staggered
 MAC-grid faces with component-wise trilinear weights; pressure remains
 cell-centered. G2P blends a 95% FLIP velocity delta with a 5% PIC sample. This
 remains an experimental, coarse-grid solver and is not a validated Standard
-FLIP/ST-FLIP implementation.
+FLIP/ST-FLIP implementation. Grid clear precomputes the static wall/obstacle
+mask so P2G can reuse it instead of retesting obstacle geometry for each
+particle-to-face contribution.
 
 ## Dam-break benchmark
 
@@ -50,8 +64,12 @@ diagonal corners. Both are
 solid in the simulation and rendered as environment geometry. The simulation
 grid is `24^3` with 40 Jacobi iterations. The visible preview reconstructs the
 liquid surface on a separate `40^3` mesh grid and shows a floor and two open
-boundary walls. Run the adaptive-CFL compute-only benchmark and write per-step
-measurements to CSV:
+boundary walls. Mesh vertices close to the floor, walls, and obstacles are
+pulled onto their collider surfaces with a small visual contact treatment; it
+does not change particle motion or add physical wetting forces. The surface
+density is smoothed with a wider binomial filter before mesh extraction to
+reduce particle-scale lumps. Run the adaptive-CFL compute-only benchmark and
+write per-step measurements to CSV:
 
 ```powershell
 build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break.csv
@@ -77,12 +95,25 @@ For a sustained rendering and frame-rate measurement, run:
 build\Release\cg_particle_preview.exe --benchmark-preview 50000 600 results\sustained_preview_50k.csv
 ```
 
+The grid defaults to `24^3`. Add a final grid-resolution argument of `24`, `32`,
+or `40` to compare how simulation-grid density affects scaling; for example:
+
+```powershell
+build\Release\cg_particle_preview.exe --benchmark-preview 500000 60 results\sustained_preview_500k_32.csv 32
+```
+
+Higher grid resolutions shorten per-cell lists and reduce repeated gather
+candidates, but change the simulation spacing and increase grid-pass work.
+Re-check flow quality when comparing resolutions.
+
 This performs 120 warm-up frames, then measures the requested number of
 visible 1/60-second frames without per-frame particle readback or Vulkan
-validation overhead. It reports actual swapchain resolution, effective wall
-FPS, GPU frame-time mean/p50/p95, and per-pass GPU timings in the CSV. Treat the
-result as a 1080p benchmark only when the reported resolution is exactly
-`1920x1080`; otherwise the display or window system limited the render extent.
+validation overhead. It reports actual swapchain resolution, host-loop
+throughput, GPU frame-time mean/p50/p95, and per-pass GPU timings in the CSV.
+The throughput includes the host submission/present loop and is not a display
+scanout measurement. Treat the result as a 1080p benchmark only when the
+reported resolution is exactly `1920x1080`; otherwise the display or window
+system limited the render extent.
 
 The CSV estimates fluid volume by summing occupied-cell fractions from P2G
 particle counts; `V0` is measured on the unadvanced initial particle state with

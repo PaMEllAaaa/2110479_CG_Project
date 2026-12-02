@@ -77,17 +77,17 @@ struct SimulationParameters {
 
 using Position3 = std::array<float, 3>;
 constexpr float kGravity = 9.8F;
-constexpr uint32_t kGpuTimestampQueryCount = 17;
-constexpr uint32_t kComputeTimestampQueryCount = 11;
-constexpr size_t kGpuPassTimingCount = 16;
-constexpr size_t kGpuFrameTimingIndex = 15;
+constexpr uint32_t kGpuTimestampQueryCount = 18;
+constexpr uint32_t kComputeTimestampQueryCount = 12;
+constexpr size_t kGpuPassTimingCount = 17;
+constexpr size_t kGpuFrameTimingIndex = 16;
 constexpr uint32_t kSustainedPreviewWarmupFrames = 120;
 constexpr float kSustainedPreviewDt = 1.0F / 60.0F;
 constexpr std::array<const char *, kGpuPassTimingCount> kGpuPassNames{
-    "grid_clear", "p2g", "grid_normalize", "divergence", "pressure_clear",
-    "jacobi", "projection", "g2p", "advection", "surface_clear",
-    "surface_splat", "surface_blur", "surface_extract", "environment_draw",
-    "surface_draw", "total_frame"};
+    "grid_clear", "p2g_bin", "p2g_gather", "grid_normalize", "divergence",
+    "pressure_clear", "jacobi", "projection", "g2p", "advection",
+    "surface_clear", "surface_splat", "surface_blur", "surface_extract",
+    "environment_draw", "surface_draw", "total_frame"};
 constexpr Position3 kCubeMin{0.72F, 0.0F, 0.12F};
 constexpr Position3 kCubeMax{0.88F, 0.16F, 0.28F};
 constexpr float kConeCenterX = 0.20F;
@@ -120,11 +120,14 @@ public:
   PointRenderer &operator=(const PointRenderer &) = delete;
   PointRenderer() = default;
 
-  void initialize(HWND window, size_t particleCount, bool damBreakBenchmark,
+  void initialize(HWND window, size_t particleCount, uint32_t gridResolution,
+                  bool damBreakBenchmark,
                   bool renderEnabled, bool collectParticleMetrics,
                   bool enableProfiling, bool enableValidation) {
     window_ = window;
     particleCount_ = particleCount;
+    gridResolution_ = gridResolution;
+    gridSpacing_ = 1.0F / static_cast<float>(gridResolution_);
     damBreakBenchmark_ = damBreakBenchmark;
     renderEnabled_ = renderEnabled;
     collectParticleMetrics_ = collectParticleMetrics;
@@ -213,53 +216,57 @@ public:
 
     const uint32_t particleGroups = static_cast<uint32_t>((particleCount_ + 255) / 256);
     const uint32_t cellGroups = (gridCellCount_ + 255) / 256;
-    dispatchPass(commandBuffer_, passPipelines_[0], particleSet_, cellGroups); // Grid clear
+    dispatchPass(commandBuffer_, passPipelines_[0], particleSet_, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 1);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[1], particleSet_, particleGroups); // P2G
+    dispatchPass(commandBuffer_, passPipelines_[1], particleSet_, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 2);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[2], particleSet_, cellGroups); // Grid normalization
+    dispatchPass(commandBuffer_, passPipelines_[2], particleSet_, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 3);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[3], particleSet_, cellGroups); // Divergence
+    dispatchPass(commandBuffer_, passPipelines_[3], particleSet_, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 4);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups); // Pressure clear
+    dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 5);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[5], particleSet_, cellGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 6);
     computeBarrier(commandBuffer_);
     for (uint32_t iteration = 0; iteration < pressureIterations_; ++iteration) {
       const VkDescriptorSet set = (iteration & 1U) ? pressureSetB_ : particleSet_;
-      dispatchPass(commandBuffer_, passPipelines_[5], set, cellGroups);
+      dispatchPass(commandBuffer_, passPipelines_[6], set, cellGroups);
       computeBarrier(commandBuffer_);
     }
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 6);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 7);
     const VkDescriptorSet finalPressure =
         (pressureIterations_ & 1U) ? pressureSetB_ : particleSet_;
-    dispatchPass(commandBuffer_, passPipelines_[6], finalPressure, cellGroups); // Projection
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 7);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[7], particleSet_, particleGroups); // G2P
+    dispatchPass(commandBuffer_, passPipelines_[7], finalPressure, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 8);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups); // Advection
+    dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 9);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, particleGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 10);
+    computeBarrier(commandBuffer_);
 
     if (renderEnabled_) {
     const uint32_t surfaceGroups = (surfaceCellCount_ + 255U) / 256U;
     const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
-    dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, surfaceGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 10);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[10], particleSet_, particleGroups);
+    dispatchPass(commandBuffer_, passPipelines_[10], particleSet_, surfaceGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[11], particleSet_, surfaceGroups);
+    dispatchPass(commandBuffer_, passPipelines_[11], particleSet_, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[12], particleSet_,
-                  surfaceCubeGroups);
+    dispatchPass(commandBuffer_, passPipelines_[12], particleSet_, surfaceGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[13], particleSet_,
+                  surfaceCubeGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 14);
 
     VkBufferMemoryBarrier2 surfaceBarriers[2]{};
     const VkBuffer surfaceBuffers[] = {
@@ -397,7 +404,7 @@ public:
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &environmentBuffer_,
                            &environmentOffset);
     vkCmdDraw(commandBuffer_, environmentVertexCount_, 1, 0, 0);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 14);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 15);
 
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       surfacePipeline_);
@@ -405,7 +412,7 @@ public:
                             pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
     vkCmdDrawIndirect(commandBuffer_, surfaceDrawCommandBuffer_, 0, 1,
                       sizeof(VkDrawIndirectCommand));
-    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 15);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 16);
     vkCmdEndRendering(commandBuffer_);
     depthInitialized_ = true;
 
@@ -446,7 +453,7 @@ public:
     }
     if (profilingEnabled_) {
       writeTimestamp(VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-                     renderEnabled_ ? 16 : 10);
+                     renderEnabled_ ? 17 : 11);
     }
     checkVk(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 
@@ -501,6 +508,7 @@ public:
   };
 
   uint32_t gridCellCount() const { return gridCellCount_; }
+  uint32_t gridResolution() const { return gridResolution_; }
   uint32_t pressureIterations() const { return pressureIterations_; }
   VkExtent2D swapchainExtent() const { return extent_; }
   const std::string &deviceName() const { return deviceName_; }
@@ -530,7 +538,7 @@ public:
     };
 
     GpuTimings timings;
-    const uint32_t passCount = renderEnabled_ ? 15U : 9U;
+    const uint32_t passCount = renderEnabled_ ? 16U : 10U;
     for (uint32_t pass = 0; pass < passCount; ++pass) {
       timings.passTimesMs[pass] = elapsedMilliseconds(pass, pass + 1U);
     }
@@ -546,7 +554,8 @@ public:
     const auto *gridCounts = static_cast<const uint32_t *>(mappedCounts_);
     const auto *cellTypes = static_cast<const uint32_t *>(mappedCellTypes_);
     constexpr double initialDamVolume = 0.30 * 0.56 * 0.76;
-    const double cellVolume = std::pow(1.0 / 24.0, 3.0);
+    const double cellVolume =
+        std::pow(static_cast<double>(gridSpacing_), 3.0);
     const double restParticlesPerCell =
         static_cast<double>(particleCount_) * cellVolume / initialDamVolume;
     BenchmarkMetrics metrics;
@@ -894,7 +903,7 @@ private:
   }
 
   void createSimulationBuffers() {
-    constexpr uint32_t resolution = 24;
+    const uint32_t resolution = gridResolution_;
     constexpr uint32_t surfaceResolution = 40;
     constexpr uint32_t maxVerticesPerCube = 36;
     gridCellCount_ = resolution * resolution * resolution;
@@ -955,6 +964,17 @@ private:
     createMappedBuffer(gridWeightBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        gridWeightBuffer_, gridWeightMemory_,
                        &mappedGridWeights_);
+    createDeviceBuffer(static_cast<VkDeviceSize>(gridCellCount_) *
+                           sizeof(uint32_t),
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, cellHeadsBuffer_,
+                       cellHeadsMemory_);
+    createDeviceBuffer(static_cast<VkDeviceSize>(particleCount_) *
+                           sizeof(uint32_t),
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, particleNextBuffer_,
+                       particleNextMemory_);
+    createDeviceBuffer(static_cast<VkDeviceSize>(particleCount_) * 16U,
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       p2gWeightSumsBuffer_, p2gWeightSumsMemory_);
     createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, countBuffer_, countMemory_, &mappedCounts_);
     createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, cellTypeBuffer_, cellTypeMemory_, &mappedCellTypes_);
     createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -1073,7 +1093,7 @@ private:
   }
 
   void createSimulationPipelines() {
-    std::array<VkDescriptorSetLayoutBinding, 14> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 17> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i) {
       bindings[i].binding = i;
       bindings[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -1101,7 +1121,7 @@ private:
     computePipelineLayout_ = pipelineLayout_;
 
     std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 26},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 2;
@@ -1127,26 +1147,30 @@ private:
         {surfaceMeshBuffer_,0,surfaceVertexCapacity_*sizeof(SurfaceVertex)},
         {surfaceDrawCommandBuffer_,0,sizeof(VkDrawIndirectCommand)},
         {preForceGridBuffer_,0,gridCellCount_*16},
-        {gridWeightBuffer_,0,gridCellCount_*16}};
+        {gridWeightBuffer_,0,gridCellCount_*16},
+        {cellHeadsBuffer_,0,gridCellCount_*sizeof(uint32_t)},
+        {particleNextBuffer_,0,particleCount_*sizeof(uint32_t)},
+        {p2gWeightSumsBuffer_,0,particleCount_*16}};
     const VkDescriptorBufferInfo alternate[] = {
         base[0],base[1],base[2],base[4],base[3],base[5],base[6],base[7],
-        base[8],base[9],base[10],base[11],base[12],base[13]};
+        base[8],base[9],base[10],base[11],base[12],base[13],base[14],
+        base[15],base[16]};
     for (uint32_t setIndex=0; setIndex<2; ++setIndex) {
-      VkWriteDescriptorSet writes[14]{};
-      for (uint32_t i=0;i<14;++i) {
+      VkWriteDescriptorSet writes[17]{};
+      for (uint32_t i=0;i<17;++i) {
         writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet=sets[setIndex];
         writes[i].dstBinding=i; writes[i].descriptorCount=1;
         writes[i].descriptorType=i==2?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo=setIndex?&alternate[i]:&base[i];
       }
-      vkUpdateDescriptorSets(device_,14,writes,0,nullptr);
+      vkUpdateDescriptorSets(device_,17,writes,0,nullptr);
     }
-    const char *names[] = {"grid_clear.comp","p2g.comp","grid_normalize.comp",
-      "divergence.comp","pressure_clear.comp","pressure_jacobi.comp",
-      "velocity_projection.comp","g2p.comp","advection.comp",
-      "surface_clear.comp","surface_splat.comp","surface_blur.comp",
-      "marching_cubes.comp"};
-    passPipelines_.resize(13);
+    const char *names[] = {"grid_clear.comp","p2g_bin.comp","p2g.comp",
+      "grid_normalize.comp","divergence.comp","pressure_clear.comp",
+      "pressure_jacobi.comp","velocity_projection.comp","g2p.comp",
+      "advection.comp","surface_clear.comp","surface_splat.comp",
+      "surface_blur.comp","marching_cubes.comp"};
+    passPipelines_.resize(14);
     for (size_t i=0;i<passPipelines_.size();++i) {
       const std::string path=std::string(CG_SHADER_DIR)+"/"+names[i]+".spv";
       VkShaderModule module=shaderModule(path.c_str());
@@ -1491,6 +1515,12 @@ private:
       vkDestroyBuffer(device_, preForceGridBuffer_, nullptr);
     if (device_ && gridWeightBuffer_)
       vkDestroyBuffer(device_, gridWeightBuffer_, nullptr);
+    if (device_ && cellHeadsBuffer_)
+      vkDestroyBuffer(device_, cellHeadsBuffer_, nullptr);
+    if (device_ && particleNextBuffer_)
+      vkDestroyBuffer(device_, particleNextBuffer_, nullptr);
+    if (device_ && p2gWeightSumsBuffer_)
+      vkDestroyBuffer(device_, p2gWeightSumsBuffer_, nullptr);
     if (device_ && countBuffer_) vkDestroyBuffer(device_, countBuffer_, nullptr);
     if (device_ && cellTypeBuffer_) vkDestroyBuffer(device_, cellTypeBuffer_, nullptr);
     if (device_ && pressureABuffer_) vkDestroyBuffer(device_, pressureABuffer_, nullptr);
@@ -1503,6 +1533,12 @@ private:
       vkFreeMemory(device_, preForceGridMemory_, nullptr);
     if (device_ && gridWeightMemory_)
       vkFreeMemory(device_, gridWeightMemory_, nullptr);
+    if (device_ && cellHeadsMemory_)
+      vkFreeMemory(device_, cellHeadsMemory_, nullptr);
+    if (device_ && particleNextMemory_)
+      vkFreeMemory(device_, particleNextMemory_, nullptr);
+    if (device_ && p2gWeightSumsMemory_)
+      vkFreeMemory(device_, p2gWeightSumsMemory_, nullptr);
     if (device_ && countMemory_) vkFreeMemory(device_, countMemory_, nullptr);
     if (device_ && cellTypeMemory_) vkFreeMemory(device_, cellTypeMemory_, nullptr);
     if (device_ && pressureAMemory_) vkFreeMemory(device_, pressureAMemory_, nullptr);
@@ -1546,6 +1582,8 @@ private:
 
   HWND window_ = nullptr;
   size_t particleCount_ = 0;
+  uint32_t gridResolution_ = 24;
+  float gridSpacing_ = 1.0F / 24.0F;
   bool damBreakBenchmark_ = false;
   bool renderEnabled_ = true;
   bool collectParticleMetrics_ = false;
@@ -1586,10 +1624,16 @@ private:
   VkBuffer gridBuffer_=VK_NULL_HANDLE, countBuffer_=VK_NULL_HANDLE, cellTypeBuffer_=VK_NULL_HANDLE;
   VkBuffer preForceGridBuffer_ = VK_NULL_HANDLE;
   VkBuffer gridWeightBuffer_ = VK_NULL_HANDLE;
+  VkBuffer cellHeadsBuffer_ = VK_NULL_HANDLE;
+  VkBuffer particleNextBuffer_ = VK_NULL_HANDLE;
+  VkBuffer p2gWeightSumsBuffer_ = VK_NULL_HANDLE;
   VkBuffer pressureABuffer_=VK_NULL_HANDLE, pressureBBuffer_=VK_NULL_HANDLE, divergenceBuffer_=VK_NULL_HANDLE;
   VkDeviceMemory gridMemory_=VK_NULL_HANDLE, countMemory_=VK_NULL_HANDLE, cellTypeMemory_=VK_NULL_HANDLE;
   VkDeviceMemory preForceGridMemory_ = VK_NULL_HANDLE;
   VkDeviceMemory gridWeightMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory cellHeadsMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory particleNextMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory p2gWeightSumsMemory_ = VK_NULL_HANDLE;
   VkDeviceMemory pressureAMemory_=VK_NULL_HANDLE, pressureBMemory_=VK_NULL_HANDLE, divergenceMemory_=VK_NULL_HANDLE;
   void *mappedPreForceGrid_ = nullptr;
   void *mappedGridWeights_ = nullptr;
@@ -1647,28 +1691,39 @@ double percentile(std::vector<double> samples, double fraction) {
 
 int main(int argc, char **argv) {
   size_t count = 50000;
+  uint32_t gridResolution = 24;
   bool benchmark = false;
   uint32_t benchmarkSteps = 0;
   float targetCfl = 0.0F;
   std::filesystem::path csvPath;
+  const auto parseGridResolution = [](const char *argument) {
+    const unsigned long parsed = std::stoul(argument);
+    if (parsed != 24UL && parsed != 32UL && parsed != 40UL) {
+      throw std::invalid_argument("unsupported grid resolution");
+    }
+    return static_cast<uint32_t>(parsed);
+  };
   if (argc > 1 && std::string(argv[1]) == "--help") {
     std::cout << "Usage:\n"
-                 "  cg_particle_preview [particle-count]\n"
+                 "  cg_particle_preview [particle-count] "
+                 "[grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
-                 "<target-cfl> <output.csv>\n"
+                 "<target-cfl> <output.csv> [grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
-                 "<steps> <target-cfl> <output.csv>\n"
+                 "<steps> <target-cfl> <output.csv> "
+                 "[grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark-preview <particle-count> "
-                 "<frames> <output.csv>\n";
+                 "<frames> <output.csv> [grid-resolution: 24|32|40]\n";
     return 0;
   }
   const std::string mode = argc > 1 ? argv[1] : "";
   const bool benchmarkVisible = mode == "--benchmark-visible";
   const bool sustainedPreviewBenchmark = mode == "--benchmark-preview";
   if (sustainedPreviewBenchmark) {
-    if (argc != 5) {
+    if (argc != 5 && argc != 6) {
       std::cerr << "Usage: cg_particle_preview --benchmark-preview "
-                   "<particle-count> <frames> <output.csv>\n";
+                   "<particle-count> <frames> <output.csv> "
+                   "[grid-resolution: 24|32|40]\n";
       return 2;
     }
     try {
@@ -1679,6 +1734,7 @@ int main(int argc, char **argv) {
       }
       benchmarkSteps = static_cast<uint32_t>(parsedFrames);
       csvPath = argv[4];
+      if (argc == 6) gridResolution = parseGridResolution(argv[5]);
     } catch (const std::exception &) {
       std::cerr << "Invalid preview benchmark arguments.\n";
       return 2;
@@ -1689,9 +1745,10 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (mode == "--benchmark" || benchmarkVisible) {
-    if (argc != 6) {
+    if (argc != 6 && argc != 7) {
       std::cerr << "Usage: cg_particle_preview " << mode
-                << " <particle-count> <steps> <target-cfl> <output.csv>\n";
+                << " <particle-count> <steps> <target-cfl> <output.csv> "
+                   "[grid-resolution: 24|32|40]\n";
       return 2;
     }
     try {
@@ -1703,6 +1760,7 @@ int main(int argc, char **argv) {
       benchmarkSteps = static_cast<uint32_t>(parsedSteps);
       targetCfl = std::stof(argv[4]);
       csvPath = argv[5];
+      if (argc == 7) gridResolution = parseGridResolution(argv[6]);
     } catch (const std::exception &) {
       std::cerr << "Invalid benchmark arguments.\n";
       return 2;
@@ -1714,8 +1772,21 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (argc > 1) {
-    try { count = std::stoull(argv[1]); }
-    catch (...) { MessageBoxW(nullptr, L"Usage: cg_particle_preview [particle-count]", L"Invalid argument", MB_ICONERROR); return 2; }
+    if (argc > 3) {
+      std::cerr << "Usage: cg_particle_preview [particle-count] "
+                   "[grid-resolution: 24|32|40]\n";
+      return 2;
+    }
+    try {
+      count = std::stoull(argv[1]);
+      if (argc == 3) gridResolution = parseGridResolution(argv[2]);
+    } catch (const std::exception &) {
+      MessageBoxW(nullptr,
+                  L"Usage: cg_particle_preview [particle-count] "
+                  L"[grid-resolution: 24|32|40]",
+                  L"Invalid argument", MB_ICONERROR);
+      return 2;
+    }
   }
   if (count == 0 || count > 500000) {
     std::cerr << "Particle count must be 1..500000.\n";
@@ -1733,6 +1804,8 @@ int main(int argc, char **argv) {
     if (sustainedPreviewBenchmark) {
       benchmarkCsv << "# mode=sustained-preview,particle_count=" << count
                    << ",frames=" << benchmarkSteps
+                   << ",grid=" << gridResolution << 'x' << gridResolution
+                   << 'x' << gridResolution
                    << ",warmup_frames=" << kSustainedPreviewWarmupFrames
                    << ",fixed_dt=" << kSustainedPreviewDt
                    << ",validation=disabled\n";
@@ -1741,8 +1814,9 @@ int main(int argc, char **argv) {
                       "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
                       "cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,"
                       "cone_obstacle=center_xz:0.20:0.80,radius:0.12,"
-                      "base_y:0,height:0.32,"
-                      "grid=24x24x24,pressure_iterations=40,"
+                      "base_y:0,height:0.32,grid="
+                   << gridResolution << 'x' << gridResolution << 'x'
+                   << gridResolution << ",pressure_iterations=40,"
                       "particle_count="
                    << count << ",steps=" << benchmarkSteps << '\n'
                    << "# target_cfl=" << targetCfl
@@ -1793,7 +1867,7 @@ int main(int argc, char **argv) {
   uint32_t completedBenchmarkSteps = 0;
   try {
     PointRenderer renderer;
-    renderer.initialize(window, count, benchmark, renderEnabled,
+    renderer.initialize(window, count, gridResolution, benchmark, renderEnabled,
                         benchmark && !sustainedPreviewBenchmark, benchmark,
                         !sustainedPreviewBenchmark);
     double initialEstimatedVolume = 0.0;
@@ -1906,6 +1980,8 @@ int main(int argc, char **argv) {
               totalHostWallTimeMs / benchmarkSteps;
           std::cout << "Sustained preview benchmark complete\n"
                     << "Particles: " << count << '\n'
+                    << "Grid: " << gridResolution << 'x' << gridResolution
+                    << 'x' << gridResolution << '\n'
                     << "Resolution: " << extent.width << 'x' << extent.height
                     << '\n'
                     << "Warmup frames: " << kSustainedPreviewWarmupFrames
@@ -1915,8 +1991,8 @@ int main(int argc, char **argv) {
             std::cout << "WARNING: this is not a 1920x1080 result.\n";
           }
           std::cout << "Mean host frame time: " << meanHostFrameMs << " ms\n"
-                    << "Effective wall FPS: " << 1000.0 / meanHostFrameMs
-                    << '\n'
+                    << "Host-loop throughput: "
+                    << 1000.0 / meanHostFrameMs << " FPS\n"
                     << "GPU frame time (mean / p50 / p95): "
                     << mean(gpuFrameSamples) << " / "
                     << percentile(gpuFrameSamples, 0.50) << " / "
@@ -1941,12 +2017,18 @@ int main(int argc, char **argv) {
             100.0 * std::abs(metrics.estimatedFluidVolume -
                              initialEstimatedVolume) /
             initialEstimatedVolume;
-        const float cfl = metrics.maxSpeed * stepDt * 24.0F;
+        const float cfl =
+            metrics.maxSpeed * stepDt *
+            static_cast<float>(renderer.gridResolution());
         const double hostWallTimeMs =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - stepStart)
                 .count();
-        constexpr double estimatedBytesPerParticle = 208.0;
+        constexpr double estimatedGatherCandidateVisitsPerParticle = 54.0;
+        constexpr double estimatedBytesPerGatherCandidate = 36.0;
+        constexpr double estimatedBytesPerParticle =
+            208.0 + estimatedGatherCandidateVisitsPerParticle *
+                        estimatedBytesPerGatherCandidate;
         constexpr double estimatedBaseBytesPerCell = 272.0;
         constexpr double estimatedBytesPerJacobiCellIteration = 60.0;
         const double estimatedBytes =
@@ -1998,7 +2080,8 @@ int main(int argc, char **argv) {
         }
 
         if (metrics.maxSpeed > 0.0F) {
-          const float targetCellDisplacement = targetCfl / 24.0F;
+          const float targetCellDisplacement =
+              targetCfl / static_cast<float>(renderer.gridResolution());
           const float acceleration = std::abs(kGravity);
           const float predictedDt =
               2.0F * targetCellDisplacement /
