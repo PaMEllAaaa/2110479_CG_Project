@@ -6,17 +6,24 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
 
-constexpr float kGravity = -9.81F;
+constexpr float kGravity = -9.8F;
+constexpr double kDamBlockVolume = 0.30 * 0.56 * 0.76;
 constexpr float kCubeMinX = 0.72F;
 constexpr float kCubeMaxX = 0.88F;
 constexpr float kCubeMinY = 0.0F;
@@ -109,22 +116,106 @@ struct Grid {
   }
 };
 
-void parallelFor(std::size_t begin, std::size_t end,
-                 const auto &function) {
-  const unsigned threadCount =
-      std::max(1U, std::thread::hardware_concurrency());
-  const std::size_t count = end - begin;
-  const std::size_t chunk =
-      std::max<std::size_t>(1, (count + threadCount - 1) / threadCount);
-  std::vector<std::thread> threads;
-  threads.reserve(threadCount);
-  for (std::size_t start = begin; start < end; start += chunk) {
-    const std::size_t stop = std::min(end, start + chunk);
-    threads.emplace_back([start, stop, &function]() {
-      for (std::size_t i = start; i < stop; ++i) function(i);
-    });
+class ParallelExecutor {
+ public:
+  ParallelExecutor() {
+    const unsigned hardwareThreads =
+        std::max(1U, std::thread::hardware_concurrency());
+    workers_.reserve(hardwareThreads);
+    for (unsigned index = 0; index < hardwareThreads; ++index) {
+      workers_.emplace_back([this]() { workerLoop(); });
+    }
   }
-  for (auto &thread : threads) thread.join();
+
+  ~ParallelExecutor() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stopping_ = true;
+      ++generation_;
+    }
+    workAvailable_.notify_all();
+    for (std::thread &worker : workers_) worker.join();
+  }
+
+  ParallelExecutor(const ParallelExecutor &) = delete;
+  ParallelExecutor &operator=(const ParallelExecutor &) = delete;
+
+  unsigned workerCount() const {
+    return static_cast<unsigned>(workers_.size());
+  }
+
+  void run(std::size_t begin, std::size_t end,
+           std::function<void(std::size_t)> function) {
+    if (begin >= end) return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      function_ = std::move(function);
+      next_.store(begin, std::memory_order_relaxed);
+      end_ = end;
+      remainingWorkers_ = workers_.size();
+      exception_ = nullptr;
+      cancelled_.store(false, std::memory_order_relaxed);
+      ++generation_;
+    }
+    workAvailable_.notify_all();
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    workComplete_.wait(lock, [this]() { return remainingWorkers_ == 0; });
+    if (exception_) std::rethrow_exception(exception_);
+  }
+
+ private:
+  void workerLoop() {
+    uint64_t observedGeneration = 0;
+    for (;;) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      workAvailable_.wait(lock, [this, observedGeneration]() {
+        return stopping_ || generation_ != observedGeneration;
+      });
+      if (stopping_) return;
+      observedGeneration = generation_;
+      lock.unlock();
+
+      while (!cancelled_.load(std::memory_order_relaxed)) {
+        const std::size_t index =
+            next_.fetch_add(1, std::memory_order_relaxed);
+        if (index >= end_) break;
+        try {
+          function_(index);
+        } catch (...) {
+          cancelled_.store(true, std::memory_order_relaxed);
+          std::lock_guard<std::mutex> exceptionLock(mutex_);
+          if (!exception_) exception_ = std::current_exception();
+        }
+      }
+
+      lock.lock();
+      if (--remainingWorkers_ == 0) workComplete_.notify_one();
+    }
+  }
+
+  std::vector<std::thread> workers_;
+  std::mutex mutex_;
+  std::condition_variable workAvailable_;
+  std::condition_variable workComplete_;
+  std::function<void(std::size_t)> function_;
+  std::atomic<std::size_t> next_{0};
+  std::atomic<bool> cancelled_{false};
+  std::size_t end_ = 0;
+  std::size_t remainingWorkers_ = 0;
+  uint64_t generation_ = 0;
+  bool stopping_ = false;
+  std::exception_ptr exception_;
+};
+
+ParallelExecutor &executor() {
+  static ParallelExecutor instance;
+  return instance;
+}
+
+template <typename Function>
+void parallelFor(std::size_t begin, std::size_t end, Function &&function) {
+  executor().run(begin, end, std::forward<Function>(function));
 }
 
 bool insideCube(const Vec3 &position) {
@@ -177,111 +268,148 @@ void clearGrid(Grid &grid) {
       }
 }
 
+struct TransferBuffers {
+  std::vector<std::array<float, 3>> velocity;
+  std::vector<std::array<float, 3>> weight;
+
+  explicit TransferBuffers(std::size_t cells)
+      : velocity(cells), weight(cells) {}
+};
+
 void p2g(Grid &grid, std::vector<Particle> &particles) {
-  const unsigned threadCount =
-      std::max(1U, std::thread::hardware_concurrency());
-  const std::size_t chunk =
-      std::max<std::size_t>(1,
-          (particles.size() + threadCount - 1) / threadCount);
-  std::vector<Grid> local;
-  local.reserve(threadCount);
-  std::vector<std::thread> threads;
-  for (std::size_t start = 0, thread = 0; start < particles.size();
-       start += chunk, ++thread) {
-    local.emplace_back(grid.n);
+  const std::size_t shardCount = executor().workerCount();
+  const std::size_t particlesPerShard =
+      (particles.size() + shardCount - 1) / shardCount;
+  std::vector<TransferBuffers> local;
+  local.reserve(shardCount);
+  for (std::size_t shard = 0; shard < shardCount; ++shard) {
+    local.emplace_back(grid.cells);
   }
 
-  std::size_t thread = 0;
-  for (std::size_t start = 0; start < particles.size();
-       start += chunk, ++thread) {
-    const std::size_t stop = std::min(particles.size(), start + chunk);
-    threads.emplace_back([&, start, stop, thread]() {
-      Grid &localGrid = local[thread];
-      clearGrid(localGrid);
-      for (std::size_t pi = start; pi < stop; ++pi) {
-        const Particle &particle = particles[pi];
-        for (int axis = 0; axis < 3; ++axis) {
-          const Vec3 offset{
-              axis == 0 ? 1.0F : 0.5F,
-              axis == 1 ? 1.0F : 0.5F,
-              axis == 2 ? 1.0F : 0.5F};
-          const float gx = particle.position.x / grid.h - offset.x;
-          const float gy = particle.position.y / grid.h - offset.y;
-          const float gz = particle.position.z / grid.h - offset.z;
-          const int bx = static_cast<int>(std::floor(gx));
-          const int by = static_cast<int>(std::floor(gy));
-          const int bz = static_cast<int>(std::floor(gz));
-          const float fx = gx - std::floor(gx);
-          const float fy = gy - std::floor(gy);
-          const float fz = gz - std::floor(gz);
-
-          float weightSum = 0.0F;
-          for (int dz = 0; dz < 2; ++dz)
-            for (int dy = 0; dy < 2; ++dy)
-              for (int dx = 0; dx < 2; ++dx) {
-                const float wx = dx == 0 ? 1.0F - fx : fx;
-                const float wy = dy == 0 ? 1.0F - fy : fy;
-                const float wz = dz == 0 ? 1.0F - fz : fz;
-                weightSum += wx * wy * wz;
-              }
-          if (weightSum <= 0.0F) continue;
-
-          for (int dz = 0; dz < 2; ++dz)
-            for (int dy = 0; dy < 2; ++dy)
-              for (int dx = 0; dx < 2; ++dx) {
-                const int x = bx + dx;
-                const int y = by + dy;
-                const int z = bz + dz;
-                if (!grid.inBounds(x, y, z)) continue;
-                const int nx = x + (axis == 0 ? 1 : 0);
-                const int ny = y + (axis == 1 ? 1 : 0);
-                const int nz = z + (axis == 2 ? 1 : 0);
-                if (grid.solid(x, y, z) ||
-                    grid.solid(nx, ny, nz)) continue;
-                const float wx = dx == 0 ? 1.0F - fx : fx;
-                const float wy = dy == 0 ? 1.0F - fy : fy;
-                const float wz = dz == 0 ? 1.0F - fz : fz;
-                const float weight = wx * wy * wz / weightSum;
-                const auto id = grid.index(x, y, z);
-                const float velocity =
-                    axis == 0 ? particle.velocity.x :
-                    axis == 1 ? particle.velocity.y :
-                                particle.velocity.z;
-                localGrid.velocity[id][axis] += velocity * weight;
-                localGrid.weight[id][axis] += weight;
-              }
-        }
-      }
-    });
-  }
-  for (auto &threadHandle : threads) threadHandle.join();
-
-  for (Grid &localGrid : local) {
-    for (std::size_t id = 0; id < grid.cells; ++id) {
+  parallelFor(0, shardCount, [&](std::size_t shard) {
+    const std::size_t begin = shard * particlesPerShard;
+    const std::size_t end = std::min(particles.size(),
+                                     begin + particlesPerShard);
+    TransferBuffers &buffers = local[shard];
+    for (std::size_t pi = begin; pi < end; ++pi) {
+      const Particle &particle = particles[pi];
       for (int axis = 0; axis < 3; ++axis) {
-        grid.velocity[id][axis] += localGrid.velocity[id][axis];
-        grid.weight[id][axis] += localGrid.weight[id][axis];
+        const Vec3 offset{
+            axis == 0 ? 1.0F : 0.5F,
+            axis == 1 ? 1.0F : 0.5F,
+            axis == 2 ? 1.0F : 0.5F};
+        const float gx = particle.position.x / grid.h - offset.x;
+        const float gy = particle.position.y / grid.h - offset.y;
+        const float gz = particle.position.z / grid.h - offset.z;
+        const int bx = static_cast<int>(std::floor(gx));
+        const int by = static_cast<int>(std::floor(gy));
+        const int bz = static_cast<int>(std::floor(gz));
+        const float fx = gx - std::floor(gx);
+        const float fy = gy - std::floor(gy);
+        const float fz = gz - std::floor(gz);
+
+        float weightSum = 0.0F;
+        for (int dz = 0; dz < 2; ++dz)
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+              const int x = bx + dx;
+              const int y = by + dy;
+              const int z = bz + dz;
+              if (!grid.inBounds(x, y, z) ||
+                  grid.solid(x, y, z) ||
+                  grid.solid(x + (axis == 0 ? 1 : 0),
+                             y + (axis == 1 ? 1 : 0),
+                             z + (axis == 2 ? 1 : 0))) {
+                continue;
+              }
+              const float wx = dx == 0 ? 1.0F - fx : fx;
+              const float wy = dy == 0 ? 1.0F - fy : fy;
+              const float wz = dz == 0 ? 1.0F - fz : fz;
+              weightSum += wx * wy * wz;
+            }
+        if (weightSum <= 0.0F) continue;
+
+        for (int dz = 0; dz < 2; ++dz)
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+              const int x = bx + dx;
+              const int y = by + dy;
+              const int z = bz + dz;
+              if (!grid.inBounds(x, y, z)) continue;
+              const int nx = x + (axis == 0 ? 1 : 0);
+              const int ny = y + (axis == 1 ? 1 : 0);
+              const int nz = z + (axis == 2 ? 1 : 0);
+              if (grid.solid(x, y, z) || grid.solid(nx, ny, nz)) continue;
+              const float wx = dx == 0 ? 1.0F - fx : fx;
+              const float wy = dy == 0 ? 1.0F - fy : fy;
+              const float wz = dz == 0 ? 1.0F - fz : fz;
+              const float weight = wx * wy * wz / weightSum;
+              const auto id = grid.index(x, y, z);
+              const float velocity =
+                  axis == 0 ? particle.velocity.x :
+                  axis == 1 ? particle.velocity.y :
+                              particle.velocity.z;
+              buffers.velocity[id][axis] += velocity * weight;
+              buffers.weight[id][axis] += weight;
+            }
       }
     }
-  }
+  });
 
-  for (std::size_t pi = 0; pi < particles.size(); ++pi) {
-    const Particle &particle = particles[pi];
-    const int cx = std::clamp(static_cast<int>(particle.position.x / grid.h),
-                              0, static_cast<int>(grid.n) - 1);
-    const int cy = std::clamp(static_cast<int>(particle.position.y / grid.h),
-                              0, static_cast<int>(grid.n) - 1);
-    const int cz = std::clamp(static_cast<int>(particle.position.z / grid.h),
-                              0, static_cast<int>(grid.n) - 1);
-    ++grid.count[grid.index(cx, cy, cz)];
+  parallelFor(0, grid.cells, [&](std::size_t id) {
+    for (std::size_t shard = 0; shard < shardCount; ++shard) {
+      for (int axis = 0; axis < 3; ++axis) {
+        grid.velocity[id][axis] += local[shard].velocity[id][axis];
+        grid.weight[id][axis] += local[shard].weight[id][axis];
+      }
+    }
+  });
+
+  for (const Particle &particle : particles) {
+    const int binX = static_cast<int>(std::floor(particle.position.x / grid.h));
+    const int binY = static_cast<int>(std::floor(particle.position.y / grid.h));
+    const int binZ = static_cast<int>(std::floor(particle.position.z / grid.h));
+    if (!grid.inBounds(binX, binY, binZ)) continue;
+    int occupancyX = binX;
+    int occupancyY = binY;
+    int occupancyZ = binZ;
+    if (grid.solid(occupancyX, occupancyY, occupancyZ)) {
+      float nearestDistance = std::numeric_limits<float>::max();
+      occupancyX = -1;
+      occupancyY = -1;
+      occupancyZ = -1;
+      for (int z = -1; z <= 1; ++z)
+        for (int y = -1; y <= 1; ++y)
+          for (int x = -1; x <= 1; ++x) {
+            const int candidateX = binX + x;
+            const int candidateY = binY + y;
+            const int candidateZ = binZ + z;
+            if (grid.solid(candidateX, candidateY, candidateZ)) continue;
+            const float dx =
+                (static_cast<float>(candidateX) + 0.5F) * grid.h -
+                particle.position.x;
+            const float dy =
+                (static_cast<float>(candidateY) + 0.5F) * grid.h -
+                particle.position.y;
+            const float dz =
+                (static_cast<float>(candidateZ) + 0.5F) * grid.h -
+                particle.position.z;
+            const float distance = dx * dx + dy * dy + dz * dz;
+            if (distance < nearestDistance) {
+              nearestDistance = distance;
+              occupancyX = candidateX;
+              occupancyY = candidateY;
+              occupancyZ = candidateZ;
+            }
+          }
+    }
+    if (grid.inBounds(occupancyX, occupancyY, occupancyZ)) {
+      ++grid.count[grid.index(occupancyX, occupancyY, occupancyZ)];
+    }
   }
 
   parallelFor(0, grid.cells, [&grid](std::size_t id) {
-    if (grid.type[id] == 2) {
-      grid.velocity[id] = {0.0F, 0.0F, 0.0F};
-      grid.preForce[id] = {0.0F, 0.0F, 0.0F};
-      return;
-    }
+    if (grid.type[id] == 2) return;
     for (int axis = 0; axis < 3; ++axis) {
       if (grid.weight[id][axis] > 0.0F)
         grid.velocity[id][axis] /= grid.weight[id][axis];
@@ -289,29 +417,8 @@ void p2g(Grid &grid, std::vector<Particle> &particles) {
         grid.velocity[id][axis] = 0.0F;
       grid.preForce[id][axis] = grid.velocity[id][axis];
     }
+    if (grid.count[id] > 0) grid.type[id] = 1;
   });
-
-  parallelFor(0, grid.cells, [&grid](std::size_t id) {
-    if (grid.type[id] != 2 &&
-        grid.count[id] > 0) {
-      grid.type[id] = 1;
-    }
-  });
-
-  for (uint32_t z = 0; z < grid.n; ++z)
-    for (uint32_t y = 0; y < grid.n; ++y)
-      for (uint32_t x = 0; x < grid.n; ++x) {
-        const auto id = grid.index(static_cast<int>(x),
-                                   static_cast<int>(y),
-                                   static_cast<int>(z));
-        if (grid.type[id] == 2) continue;
-        if (grid.count[id] == 0) grid.type[id] = 0;
-        if (x > 0 && y > 0 && z > 0 &&
-            x + 1 < grid.n && y + 1 < grid.n && z + 1 < grid.n &&
-            grid.count[id] > 0) {
-          grid.type[id] = 1;
-        }
-      }
 }
 
 void applyForcesAndDivergence(Grid &grid, float dt) {
@@ -331,15 +438,17 @@ void applyForcesAndDivergence(Grid &grid, float dt) {
       if (!grid.inBounds(nx, ny, nz) ||
           grid.solid(static_cast<int>(x), static_cast<int>(y),
                      static_cast<int>(z)) ||
-          grid.solid(nx, ny, nz)) {
+          grid.solid(nx, ny, nz) ||
+          grid.weight[id][axis] <= 0.0F) {
         grid.velocity[id][axis] = 0.0F;
         grid.preForce[id][axis] = 0.0F;
+        continue;
       }
-    }
-    if (grid.type[id] == 1 &&
-        grid.count[id] > 0 && grid.velocity[id][1] == grid.velocity[id][1]) {
-      grid.velocity[id][1] += kGravity * dt;
-      grid.preForce[id][1] = grid.velocity[id][1];
+      if (axis == 1 &&
+          (grid.count[id] > 0 ||
+           grid.count[grid.index(nx, ny, nz)] > 0)) {
+        grid.velocity[id][axis] += kGravity * dt;
+      }
     }
   });
 
@@ -491,6 +600,29 @@ void project(Grid &grid, float dt) {
   });
 }
 
+double gridKineticEnergy(const Grid &grid) {
+  double energy = 0.0;
+  for (std::size_t id = 0; id < grid.cells; ++id) {
+    const int z = static_cast<int>(id / (grid.n * grid.n));
+    const int y = static_cast<int>((id / grid.n) % grid.n);
+    const int x = static_cast<int>(id % grid.n);
+    for (int axis = 0; axis < 3; ++axis) {
+      const int nx = x + (axis == 0 ? 1 : 0);
+      const int ny = y + (axis == 1 ? 1 : 0);
+      const int nz = z + (axis == 2 ? 1 : 0);
+      if (!grid.inBounds(nx, ny, nz) || grid.solid(x, y, z) ||
+          grid.solid(nx, ny, nz)) {
+        continue;
+      }
+      const auto neighbor = grid.index(nx, ny, nz);
+      if (grid.type[id] == 0 && grid.type[neighbor] == 0) continue;
+      const double velocity = grid.velocity[id][axis];
+      energy += 0.5 * velocity * velocity;
+    }
+  }
+  return energy;
+}
+
 void g2p(Grid &grid, std::vector<Particle> &particles) {
   parallelFor(0, particles.size(), [&grid, &particles](std::size_t pi) {
     Particle &particle = particles[pi];
@@ -608,6 +740,9 @@ void collideParticle(Grid &grid, Particle &particle, float dt) {
         radial > 1.0e-6F ? dx / radial : 1.0F;
     const float radialDirectionZ =
         radial > 1.0e-6F ? dz / radial : 0.0F;
+    const float localHeight = particle.position.y;
+    const float radiusAtHeight =
+        kConeRadius * (1.0F - localHeight / kConeHeight);
     const float coneSlope = kConeRadius / kConeHeight;
     Vec3 normal{radialDirectionX, coneSlope, radialDirectionZ};
     const float length = std::sqrt(normal.x * normal.x +
@@ -616,9 +751,21 @@ void collideParticle(Grid &grid, Particle &particle, float dt) {
     normal.x /= length;
     normal.y /= length;
     normal.z /= length;
-    particle.position.x += normal.x * epsilon;
-    particle.position.y += normal.y * epsilon;
-    particle.position.z += normal.z * epsilon;
+    const float penetration =
+        (radiusAtHeight - radial) /
+        std::sqrt(1.0F + coneSlope * coneSlope);
+    particle.position.x += normal.x * (penetration + epsilon);
+    particle.position.y += normal.y * (penetration + epsilon);
+    particle.position.z += normal.z * (penetration + epsilon);
+    const float inward =
+        particle.velocity.x * normal.x +
+        particle.velocity.y * normal.y +
+        particle.velocity.z * normal.z;
+    if (inward < 0.0F) {
+      particle.velocity.x -= inward * normal.x;
+      particle.velocity.y -= inward * normal.y;
+      particle.velocity.z -= inward * normal.z;
+    }
   }
 }
 
@@ -639,7 +786,7 @@ double occupiedVolume(Grid &grid, size_t particleCount) {
   const double restParticles =
       static_cast<double>(particleCount) *
       (grid.h * grid.h * grid.h) /
-      0.126502;
+      kDamBlockVolume;
   for (std::size_t id = 0; id < grid.cells; ++id)
     if (grid.type[id] != 2) {
       occupied += std::min(static_cast<double>(grid.count[id]) /
@@ -653,7 +800,6 @@ struct Metrics {
   double meanX = 0.0F;
   double meanY = 0.0F;
   double meanZ = 0.0F;
-  double kineticEnergy = 0.0F;
 };
 
 Metrics collectMetrics(const std::vector<Particle> &particles) {
@@ -670,10 +816,6 @@ Metrics collectMetrics(const std::vector<Particle> &particles) {
                   particle.velocity.y * particle.velocity.y +
                   particle.velocity.z * particle.velocity.z);
     metrics.maxSpeed = std::max(metrics.maxSpeed, speed);
-    metrics.kineticEnergy +=
-        0.5 * (particle.velocity.x * particle.velocity.x +
-               particle.velocity.y * particle.velocity.y +
-               particle.velocity.z * particle.velocity.z);
   }
   if (!particles.empty()) {
     metrics.meanX = sumX / particles.size();
@@ -734,8 +876,6 @@ int main(int argc, char **argv) {
     if (initialVolume <= 0.0) {
       throw std::runtime_error("Initial CPU volume estimate is zero");
     }
-    const Metrics initialMetrics = collectMetrics(particles);
-
     std::filesystem::path output(argv[4]);
     std::ofstream csv(output, std::ios::out | std::ios::trunc);
     if (!csv) throw std::runtime_error("Could not open CPU benchmark CSV");
@@ -747,19 +887,23 @@ int main(int argc, char **argv) {
         << gridResolution
         << ",pressure_iterations=" << jacobiIterations
         << ",solver=standalone-cpu-95flip-5pic\n";
-    csv << "# thread_count="
-        << std::max(1U, std::thread::hardware_concurrency())
+    csv << "# thread_count=" << executor().workerCount()
+        << ",volume_estimator=occupied-cell-density-estimate"
+        << ",rest_density_reference_volume=" << kDamBlockVolume
         << ",initial_fluid_volume=" << initialVolume << '\n';
     csv << "step,dt,max_speed,cfl,initial_fluid_volume,"
            "estimated_fluid_volume,volume_loss_percent,"
            "pre_projection_divergence_rms,"
            "post_projection_divergence_rms,"
-           "kinetic_energy_loss_percent,step_wall_time_ms,"
+           "grid_kinetic_energy_pre_projection,"
+           "grid_kinetic_energy_post_projection,"
+           "projection_kinetic_energy_change_percent,step_wall_time_ms,"
            "particle_throughput_mparticles_sec\n";
 
     float dt = 0.01F;
     double meanStepMs = 0.0;
     double measuredVolumeErrorMean = 0.0;
+    double measuredVolumeErrorMax = 0.0;
     float measuredCflMean = 0.0F;
     float measuredCflMax = 0.0F;
     double meanPreDivergence = 0.0;
@@ -772,38 +916,42 @@ int main(int argc, char **argv) {
       p2g(grid, particles);
       applyForcesAndDivergence(grid, dt);
       const double preDivergence = divergenceRms(grid);
+      const double preProjectionEnergy = gridKineticEnergy(grid);
       pressureSolve(grid, dt, jacobiIterations);
       project(grid, dt);
+      const double postProjectionEnergy = gridKineticEnergy(grid);
       recomputeDivergence(grid);
       const double postDivergence = divergenceRms(grid);
       g2p(grid, particles);
       parallelFor(0, particles.size(), [&grid, &particles, dt](std::size_t i) {
         collideParticle(grid, particles[i], dt);
       });
-      const auto stepEnd = std::chrono::steady_clock::now();
-      const double stepMs =
-          std::chrono::duration<double, std::milli>(stepEnd - stepStart).count();
       const Metrics metrics = collectMetrics(particles);
       const float cfl = metrics.maxSpeed * dt * gridResolution;
       const double volume = occupiedVolume(grid, particleCount);
       const double volumeLoss =
           std::abs(volume - initialVolume) / initialVolume * 100.0;
-      const double kineticLoss =
-          initialMetrics.kineticEnergy > 0.0
-              ? std::abs(metrics.kineticEnergy -
-                         initialMetrics.kineticEnergy) /
-                    initialMetrics.kineticEnergy * 100.0
-              : 0.0;
+      const double projectionEnergyChange =
+          preProjectionEnergy > std::numeric_limits<double>::epsilon()
+              ? (postProjectionEnergy - preProjectionEnergy) /
+                    preProjectionEnergy * 100.0
+              : std::numeric_limits<double>::quiet_NaN();
+      const auto stepEnd = std::chrono::steady_clock::now();
+      const double stepMs =
+          std::chrono::duration<double, std::milli>(stepEnd - stepStart).count();
       const double throughput =
           particles.size() / std::max(stepMs / 1000.0, 1.0e-9) / 1.0e6;
 
       csv << step + 1 << ',' << dt << ',' << metrics.maxSpeed << ','
           << cfl << ',' << initialVolume << ',' << volume << ','
           << volumeLoss << ',' << preDivergence << ',' << postDivergence
-          << ',' << kineticLoss << ',' << stepMs << ',' << throughput << '\n';
+          << ',' << preProjectionEnergy << ',' << postProjectionEnergy
+          << ',' << projectionEnergyChange << ',' << stepMs << ','
+          << throughput << '\n';
 
       meanStepMs += stepMs;
       measuredVolumeErrorMean += volumeLoss;
+      measuredVolumeErrorMax = std::max(measuredVolumeErrorMax, volumeLoss);
       measuredCflMean += cfl;
       measuredCflMax = std::max(measuredCflMax, cfl);
       meanPreDivergence += preDivergence;
@@ -817,7 +965,7 @@ int main(int argc, char **argv) {
             2.0F * targetCellDisplacement /
             (metrics.maxSpeed +
              std::sqrt(metrics.maxSpeed * metrics.maxSpeed +
-                       2.0F * std::abs(kGravity) *
+                       4.0F * std::abs(kGravity) *
                            targetCellDisplacement));
         dt = std::clamp(predictedDt, 0.0001F, 0.1F);
       }
@@ -847,7 +995,8 @@ int main(int argc, char **argv) {
               << "Measured CFL mean/max: "
               << measuredCflMean / steps << "/" << measuredCflMax << '\n'
               << "Mean/max occupied-volume error: "
-              << measuredVolumeErrorMean / steps << "%/N/A\n"
+              << measuredVolumeErrorMean / steps << "%/"
+              << measuredVolumeErrorMax << "%\n"
               << "Mean divergence RMS before/after: "
               << meanPre << "/" << meanPost
               << " (" << reduction << "% reduction)\n"

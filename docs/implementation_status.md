@@ -231,3 +231,25 @@ the prior per-particle estimate. It remains a logical traffic estimate, not a
 hardware-counter measurement. Density-profile error, a physically validated
 volume metric, Standard FLIP-vs-ST-FLIP comparison, repeatable 1080p
 performance results, and long-run 500k quality benchmarks remain unmeasured.
+
+The standalone multithreaded CPU dam-break baseline uses a persistent worker
+pool, the deterministic initial particle distribution, adaptive CFL, and
+matching grid/Jacobi settings. Its CSV reports CPU wall time and throughput,
+and grid kinetic energy immediately before and after pressure projection.
+Projection energy change is a diagnostic of the pressure projection, not total
+simulation energy loss. Compare CPU step wall time to GPU host wall time; GPU
+timestamps measure device execution only. CPU and GPU flow details are not
+bitwise-identical, and the occupied-cell volume estimate remains diagnostic.
+
+The first paired Release run used 50,000 particles, 600 steps, target CFL 0.1,
+grid `24^3`, and 40 Jacobi iterations on a 13th Gen i7-13620H / RTX 4060 Laptop
+GPU system (16 GB RAM). CPU mean wall time was 125.20 ms/step with
+0.530 Mparticles/s; GPU mean host wall time was 166.33 ms/step and GPU
+timestamp time was 18.10 ms/step. The host-time ratio must not be reported as a
+raw compute speedup because the GPU host measurement includes synchronization
+and metric readback. CPU/GPU initial occupied-volume estimates matched at
+0.118502, but mean/max volume-error estimates were 7.88%/24.30% on CPU and
+4.53%/12.23% on GPU; final particle means also differed. Both runs averaged
+near target CFL, with maxima of 0.1186. These are preliminary single-run
+performance and diagnostic-quality results, not evidence of physical volume
+conservation or numerical equivalence.

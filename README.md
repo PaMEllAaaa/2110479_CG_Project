@@ -22,6 +22,36 @@ make.bat bench-cpu 50000 600 0.1 results\cpu_dam_break_50k.csv 24 40
 
 Run `make.bat help` for flow and visible benchmark commands.
 
+## CPU FLIP comparison
+
+The standalone `cg_cpu_flip_benchmark` runs the same deterministic dam-break
+initialization, `24^3` grid, adaptive target CFL, and Jacobi pressure solve on
+the CPU. It uses a persistent worker pool and exports per-step wall time,
+throughput, measured CFL, occupied-cell volume estimate, and divergence before
+and after projection. The projection-energy-change metric compares grid
+kinetic energy immediately before and after the pressure projection; a
+negative value indicates energy loss. It is not the total physical energy loss
+of the simulation.
+
+Run CPU and GPU back-to-back with matching arguments to avoid measuring them
+under simultaneous load:
+
+```powershell
+make.bat bench-cpu 50000 600 0.1 results\cpu_dambreak_50k_cfl01.csv 24 40
+make.bat bench-flow 50000 600 0.1 results\gpu_dambreak_50k_cfl01.csv 24
+```
+
+For CPU/GPU speedup, compare CPU `step_wall_time_ms` with GPU
+`host_wall_time_ms`. GPU timestamp time measures device execution only and is
+not the same timing scope. In one 600-step run on an i7-13620H/RTX 4060
+Laptop, CPU mean wall time was 125.20 ms/step; GPU mean host wall time was
+166.33 ms/step and GPU timestamp time was 18.10 ms/step. This is a preliminary
+single-run result, not a raw compute speedup: CPU timing includes local metric
+calculation, while GPU host timing also includes synchronization and metric
+readback. CPU and GPU trajectories/volume estimates also differ, so use these
+figures as a baseline check, not an accuracy result. Both volume values are
+occupied-cell estimates, not validated physical volume conservation.
+
 ## Particle preview
 
 Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with
