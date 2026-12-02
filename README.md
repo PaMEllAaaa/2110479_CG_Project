@@ -17,6 +17,7 @@ make.bat build
 make.bat test
 make.bat preview 500000 32
 make.bat bench-preview 500000 60 results\sustained_preview_500k_32.csv 32
+make.bat bench-cpu 50000 600 0.1 results\cpu_dam_break_50k.csv 24 40
 ```
 
 Run `make.bat help` for flow and visible benchmark commands.

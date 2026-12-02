@@ -10,6 +10,7 @@ if /I "%~1"=="preview" goto preview
 if /I "%~1"=="bench-flow" goto bench_flow
 if /I "%~1"=="bench-visible" goto bench_visible
 if /I "%~1"=="bench-preview" goto bench_preview
+if /I "%~1"=="bench-cpu" goto bench_cpu
 if /I "%~1"=="help" goto usage
 if "%~1"=="" goto usage
 goto usage
@@ -40,6 +41,10 @@ goto exit
 build\Release\cg_particle_preview.exe --benchmark-preview %2 %3 "%~4" %5
 goto exit
 
+:bench_cpu
+build\Release\cg_cpu_flip_benchmark.exe %2 %3 %4 "%~5" %6 %7
+goto exit
+
 :usage
 echo Usage:
 echo   make.bat build
@@ -48,6 +53,7 @@ echo   make.bat preview [particle-count] [grid-resolution]
 echo   make.bat bench-flow ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid]
 echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid]
 echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid]
+echo   make.bat bench-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi]
 echo Grid resolution can be 24, 32, or 40.
 if not defined RESULT set "RESULT=2"
 goto exit

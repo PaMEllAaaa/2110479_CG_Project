@@ -8,6 +8,14 @@ add_executable(cg_fluid_headless
     src/main.cpp
 )
 
+add_executable(cg_cpu_flip_benchmark src/cpu_flip_benchmark.cpp)
+target_compile_features(cg_cpu_flip_benchmark PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(cg_cpu_flip_benchmark PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(cg_cpu_flip_benchmark PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # Builds the Windows fluid preview using Vulkan dynamic rendering.
 if(WIN32)
     add_executable(cg_particle_preview src/particle_preview.cpp)
