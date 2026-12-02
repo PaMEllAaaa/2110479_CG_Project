@@ -68,9 +68,9 @@ liquid surface on a separate `40^3` mesh grid and shows a floor and two open
 boundary walls. Mesh vertices close to the floor, walls, and obstacles are
 pulled onto their collider surfaces with a small visual contact treatment; it
 does not change particle motion or add physical wetting forces. The surface
-density is smoothed with a wider binomial filter before mesh extraction to
-reduce particle-scale lumps. Run the adaptive-CFL compute-only benchmark and
-write per-step measurements to CSV:
+density is smoothed with a three-tap 3D binomial filter before mesh extraction
+to reduce particle-scale lumps. Run the adaptive-CFL compute-only benchmark
+and write per-step measurements to CSV:
 
 ```powershell
 build\Release\cg_particle_preview.exe --benchmark 50000 1800 0.1 results\dam_break_cfl01.csv

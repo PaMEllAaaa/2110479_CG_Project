@@ -212,7 +212,7 @@ For visual wetting, marching-cubes vertices within `0.08` world units of
 container walls or obstacles are blended toward the nearest collider surface,
 and their normals are made tangent to that surface where possible. This is a
 render-only contact treatment; it does not add physical wetting forces or
-change particle motion. Surface density uses a wider five-tap binomial filter
+change particle motion. Surface density uses a three-tap 3D binomial filter
 before extraction to reduce particle-scale lumps; the filter renormalizes at
 the grid boundary.
 
