@@ -28,13 +28,14 @@ Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with
 first argument and optionally choose grid resolution `24`, `32`, or `40` as
 the second. The preview uses a Vulkan 1.3 swapchain and dynamic rendering.
 Each frame bins particles into cell-linked lists, gathers their contributions
-to the simulation grid, solves pressure, and updates particles. It then splats
-positions into a separate 40^3 density field, smooths it, and extracts a
-triangle surface on the GPU. The opaque water mesh uses density-gradient
-normals and simple lighting; it is a surface-rendering baseline, not a
-refractive water material. `VK_EXT_shader_atomic_float` is required for
-surface-density splatting. The window title reports the combined
-simulation-and-render frame rate.
+to the simulation grid, solves pressure, and updates particles. The gather
+pass traverses shared candidate bins once for all three velocity components
+to reduce repeated linked-list walks. It then splats positions into a separate
+40^3 density field, smooths it, and extracts a triangle surface on the GPU.
+The opaque water mesh uses density-gradient normals and simple lighting; it
+is a surface-rendering baseline, not a refractive water material.
+`VK_EXT_shader_atomic_float` is required for surface-density splatting. The
+window title reports the combined simulation-and-render frame rate.
 
 ## Vulkan checks
 
@@ -116,10 +117,15 @@ scanout measurement. Treat the result as a 1080p benchmark only when the
 reported resolution is exactly `1920x1080`; otherwise the display or window
 system limited the render extent.
 
-A 600-frame, 50,000-particle run at `1920x1080` measured 8.70 ms mean GPU
-frame time (9.58 ms p95) and 9.88 ms mean host frame time, or 101.2 host-loop
-FPS. This sample is below the 16.6 ms minimum frame-time target; repeat runs
-are still needed to characterize variance.
+A 600-frame, 50,000-particle run at `1920x1080` measured 7.08 ms mean GPU
+frame time (7.57 ms p95) and 7.61 ms mean host frame time, or 131.5 host-loop
+FPS. The fused gather pass averaged 2.83 ms, down from 4.59 ms in the prior
+600-frame run. This sample meets the 16.6 ms minimum frame-time target; repeat
+runs are still needed to characterize variance.
+
+At 500,000 particles and grid `32^3`, a 60-frame `1920x1080` run measured
+49.73 ms mean GPU frame time (19.8 host-loop FPS), including 19.23 ms for
+gather. The 500k case remains below real-time performance.
 
 The CSV estimates fluid volume by summing occupied-cell fractions from P2G
 particle counts; `V0` is measured on the unadvanced initial particle state with

@@ -71,31 +71,43 @@ void main() {
         int((index / uint(params.grid_size_x)) % uint(params.grid_size_y)),
         int(index / plane));
 
+    bool valid_face[3];
     for (int axis = 0; axis < 3; ++axis) {
-        if (!can_receive_weight(cell, axis)) {
-            grid_velocities[index][axis] = 0.0;
-            grid_weights[index][axis] = 0.0;
-            continue;
-        }
+        valid_face[axis] = can_receive_weight(cell, axis);
+    }
 
-        float velocity_sum = 0.0;
-        float weight_sum = 0.0;
-        for (int z = -1; z <= 1; ++z) {
-            for (int y = -1; y <= 1; ++y) {
-                for (int x = -1; x <= 1; ++x) {
-                    ivec3 bin_offset = ivec3(x, y, z);
-                    if (bin_offset[axis] < 0 ||
-                        bin_offset[axis] > 1) {
-                        continue;
-                    }
-                    ivec3 bin_cell = cell + bin_offset;
-                    if (!in_bounds(bin_cell)) continue;
+    vec3 velocity_sum = vec3(0.0);
+    vec3 weight_sum = vec3(0.0);
+    for (int z = -1; z <= 1; ++z) {
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec3 bin_offset = ivec3(x, y, z);
+                bool relevant_bin =
+                    (valid_face[0] && bin_offset.x >= 0 &&
+                     bin_offset.x <= 1) ||
+                    (valid_face[1] && bin_offset.y >= 0 &&
+                     bin_offset.y <= 1) ||
+                    (valid_face[2] && bin_offset.z >= 0 &&
+                     bin_offset.z <= 1);
+                if (!relevant_bin) continue;
 
-                    uint particle_index = cell_heads[flatten(bin_cell)];
-                    while (particle_index != 0xffffffffu) {
-                        vec3 position = particles[particle_index].position;
+                ivec3 bin_cell = cell + bin_offset;
+                if (!in_bounds(bin_cell)) continue;
+
+                uint particle_index = cell_heads[flatten(bin_cell)];
+                while (particle_index != 0xffffffffu) {
+                    vec3 position = particles[particle_index].position;
+                    vec3 scaled_position =
+                        position / params.grid_spacing;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if (!valid_face[axis] ||
+                            bin_offset[axis] < 0 ||
+                            bin_offset[axis] > 1) {
+                            continue;
+                        }
+
                         vec3 grid_position =
-                            position / params.grid_spacing -
+                            scaled_position -
                             component_offset_float(axis);
                         ivec3 base_cell = ivec3(floor(grid_position));
                         ivec3 corner = cell - base_cell;
@@ -108,19 +120,19 @@ void main() {
                                     interpolation_weight(
                                         fract(grid_position), corner) /
                                     particle_weight_sum;
-                                velocity_sum +=
+                                velocity_sum[axis] +=
                                     particles[particle_index].velocity[axis] *
                                     weight;
-                                weight_sum += weight;
+                                weight_sum[axis] += weight;
                             }
                         }
-                        particle_index = particle_next[particle_index];
                     }
+                    particle_index = particle_next[particle_index];
                 }
             }
         }
-
-        grid_velocities[index][axis] = velocity_sum;
-        grid_weights[index][axis] = weight_sum;
     }
+
+    grid_velocities[index] = velocity_sum;
+    grid_weights[index] = vec4(weight_sum, 0.0);
 }

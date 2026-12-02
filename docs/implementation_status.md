@@ -130,11 +130,14 @@ frame, 100.16 ms P2G); the default remains `24^3`, and higher resolutions
 change cell spacing and need flow-quality validation before being used for
 reported results.
 
-The current P2G bins each particle into a linked list using integer atomics,
-then launches one gather invocation per grid cell. This removes contended
-floating-point atomics from velocity transfer but still uses integer atomics
-for list insertion and occupancy counts. On the same `1540x941` swapchain, the
-500,000-particle, 60-frame preview measured:
+P2G bins each particle into a linked list using integer atomics, then launches
+one gather invocation per grid cell. The fused gather walks the union of
+neighboring bins once and accumulates all three velocity components during
+that traversal, avoiding repeated linked-list walks and particle-position
+loads. It removes contended floating-point atomics from velocity transfer but
+still uses integer atomics for list insertion and occupancy counts. Before
+this fusion, the 500,000-particle, 60-frame preview on the `1540x941`
+swapchain measured:
 
 | Grid | Bin pass | Gather pass | Mean GPU frame | Host-loop throughput |
 |---|---:|---:|---:|---:|
@@ -147,12 +150,11 @@ time by about 3.7x in these samples. It remains well below 60 FPS at 500k;
 P2G gather is still the largest pass. Runs varied with GPU clocks, and these
 are diagnostic measurements, not 1080p results.
 
-At 50,000 particles and the default `24^3` grid, a 600-frame run measured
+Before fusion, At 50,000 particles and the default `24^3` grid, a 600-frame run measured
 6.66 ms mean GPU frame time (137.9 host-loop FPS); binning was 0.59 ms and
 gather was 4.10 ms, or 4.69 ms combined. The preceding scatter runs measured
-5.81-6.37 ms total and 4.29-4.42 ms P2G, so gather is comparable and still
-above 60 FPS in this `1540x941` test, but it does not demonstrate a
-performance improvement at 50k.
+5.81-6.37 ms total and 4.29-4.42 ms P2G, so gather was comparable in this
+`1540x941` test but did not demonstrate a performance improvement at 50k.
 
 A 10-step, 500,000-particle flow smoke test at target CFL 0.1 on `32^3`
 completed with maximum measured CFL 0.120661 and maximum occupied-cell volume
@@ -178,12 +180,27 @@ reduction), while the occupied-cell volume estimate showed 63.97% mean and
 gather accounted for 38.64 ms. This is a stress-test result, not evidence that
 the volume-loss or CFL success criteria are met.
 
+After fusing the gather traversal, the same 1,800-step CFL-5 test measured
+36.92 ms mean GPU time and 27.79 ms mean gather time, versus 47.54 ms and
+38.64 ms before fusion. Host time fell from 185.83 to 128.04 ms/step. Flow
+diagnostics remained similar: maximum CFL 4.971, maximum occupied-cell volume
+estimate error 68.65%, and mean divergence reduction 98.60%. These are
+single-run comparisons and should be repeated for controlled timing.
+
 The Win32 preview now opts into per-monitor DPI awareness so the requested
 client extent is not silently reduced by Windows display scaling. A 600-frame
 50,000-particle run at the verified `1920x1080` extent measured 8.70 ms mean
-GPU frame time (9.58 ms p95), 9.88 ms mean host frame time, and 101.2
-host-loop FPS. This sample meets the 16.6 ms target; repeat runs are needed
-to characterize variance.
+GPU frame time before fusion and 7.08 ms after fusion; gather fell from
+4.59 ms to 2.83 ms. The fused run's p95 GPU time was 7.57 ms, mean host frame
+time was 7.61 ms, and host-loop throughput was 131.5 FPS. It meets the
+16.6 ms target in this sample; repeat runs are needed to characterize
+variance.
+
+At 500,000 particles, grid `32^3`, and `1920x1080`, the fused preview measured
+49.73 ms mean GPU frame time (19.84 host-loop FPS), including 19.23 ms gather
+and 7.14 ms binning. It remains far from 60 FPS at this scale. This result is
+not directly comparable with the earlier 500k measurements taken at a smaller
+swapchain extent.
 
 Flow benchmarks now report fluid-cell RMS divergence from the GPU divergence
 pass before projection and reconstruct it from the post-projection MAC grid.
