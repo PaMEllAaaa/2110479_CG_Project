@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -76,6 +77,17 @@ struct SimulationParameters {
 
 using Position3 = std::array<float, 3>;
 constexpr float kGravity = 9.8F;
+constexpr uint32_t kGpuTimestampQueryCount = 17;
+constexpr uint32_t kComputeTimestampQueryCount = 11;
+constexpr size_t kGpuPassTimingCount = 16;
+constexpr size_t kGpuFrameTimingIndex = 15;
+constexpr uint32_t kSustainedPreviewWarmupFrames = 120;
+constexpr float kSustainedPreviewDt = 1.0F / 60.0F;
+constexpr std::array<const char *, kGpuPassTimingCount> kGpuPassNames{
+    "grid_clear", "p2g", "grid_normalize", "divergence", "pressure_clear",
+    "jacobi", "projection", "g2p", "advection", "surface_clear",
+    "surface_splat", "surface_blur", "surface_extract", "environment_draw",
+    "surface_draw", "total_frame"};
 constexpr Position3 kCubeMin{0.72F, 0.0F, 0.12F};
 constexpr Position3 kCubeMax{0.88F, 0.16F, 0.28F};
 constexpr float kConeCenterX = 0.20F;
@@ -109,11 +121,15 @@ public:
   PointRenderer() = default;
 
   void initialize(HWND window, size_t particleCount, bool damBreakBenchmark,
-                  bool renderEnabled) {
+                  bool renderEnabled, bool collectParticleMetrics,
+                  bool enableProfiling, bool enableValidation) {
     window_ = window;
     particleCount_ = particleCount;
     damBreakBenchmark_ = damBreakBenchmark;
     renderEnabled_ = renderEnabled;
+    collectParticleMetrics_ = collectParticleMetrics;
+    profilingEnabled_ = enableProfiling;
+    validationEnabled_ = enableValidation;
     createInstanceAndSurface();
     selectDevice();
     createDevice();
@@ -154,9 +170,11 @@ public:
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checkVk(vkBeginCommandBuffer(commandBuffer_, &begin), "vkBeginCommandBuffer");
-    vkCmdResetQueryPool(commandBuffer_, timestampQueryPool_, 0, 2);
-    vkCmdWriteTimestamp2(commandBuffer_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                         timestampQueryPool_, 0);
+    if (profilingEnabled_) {
+      vkCmdResetQueryPool(commandBuffer_, timestampQueryPool_, 0,
+                          kGpuTimestampQueryCount);
+      writeTimestamp(VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0);
+    }
 
     // Makes the CPU-updated simulation parameters visible to the compute pass.
     VkBufferMemoryBarrier2 parameterBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -196,39 +214,52 @@ public:
     const uint32_t particleGroups = static_cast<uint32_t>((particleCount_ + 255) / 256);
     const uint32_t cellGroups = (gridCellCount_ + 255) / 256;
     dispatchPass(commandBuffer_, passPipelines_[0], particleSet_, cellGroups); // Grid clear
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 1);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[1], particleSet_, particleGroups); // P2G
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 2);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[2], particleSet_, cellGroups); // Grid normalization
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 3);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[3], particleSet_, cellGroups); // Divergence
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 4);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups); // Pressure clear
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 5);
     computeBarrier(commandBuffer_);
     for (uint32_t iteration = 0; iteration < pressureIterations_; ++iteration) {
       const VkDescriptorSet set = (iteration & 1U) ? pressureSetB_ : particleSet_;
       dispatchPass(commandBuffer_, passPipelines_[5], set, cellGroups);
       computeBarrier(commandBuffer_);
     }
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 6);
     const VkDescriptorSet finalPressure =
         (pressureIterations_ & 1U) ? pressureSetB_ : particleSet_;
     dispatchPass(commandBuffer_, passPipelines_[6], finalPressure, cellGroups); // Projection
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 7);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[7], particleSet_, particleGroups); // G2P
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 8);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups); // Advection
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 9);
 
     if (renderEnabled_) {
     const uint32_t surfaceGroups = (surfaceCellCount_ + 255U) / 256U;
     const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
     dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, surfaceGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 10);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[10], particleSet_, particleGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[11], particleSet_, surfaceGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[12], particleSet_,
                   surfaceCubeGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
 
     VkBufferMemoryBarrier2 surfaceBarriers[2]{};
     const VkBuffer surfaceBuffers[] = {
@@ -366,6 +397,7 @@ public:
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &environmentBuffer_,
                            &environmentOffset);
     vkCmdDraw(commandBuffer_, environmentVertexCount_, 1, 0, 0);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 14);
 
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       surfacePipeline_);
@@ -373,6 +405,7 @@ public:
                             pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
     vkCmdDrawIndirect(commandBuffer_, surfaceDrawCommandBuffer_, 0, 1,
                       sizeof(VkDrawIndirectCommand));
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 15);
     vkCmdEndRendering(commandBuffer_);
     depthInitialized_ = true;
 
@@ -385,7 +418,7 @@ public:
     vkCmdPipelineBarrier2(commandBuffer_, &imageDependency);
     imageLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
-    if (damBreakBenchmark_) {
+    if (damBreakBenchmark_ && collectParticleMetrics_) {
       VkBufferMemoryBarrier2 hostBarriers[3]{};
       const VkBuffer buffers[] = {particleBuffer_, countBuffer_,
                                   cellTypeBuffer_};
@@ -411,8 +444,10 @@ public:
       hostDependency.pBufferMemoryBarriers = hostBarriers;
       vkCmdPipelineBarrier2(commandBuffer_, &hostDependency);
     }
-    vkCmdWriteTimestamp2(commandBuffer_, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-                         timestampQueryPool_, 1);
+    if (profilingEnabled_) {
+      writeTimestamp(VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                     renderEnabled_ ? 16 : 10);
+    }
     checkVk(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -457,27 +492,56 @@ public:
     std::array<double, 3> meanPosition{};
     double estimatedFluidVolume = 0.0;
     double gpuFrameTimeMs = 0.0;
+    std::array<double, kGpuPassTimingCount> gpuPassTimesMs{};
+  };
+
+  struct GpuTimings {
+    double frameTimeMs = 0.0;
+    std::array<double, kGpuPassTimingCount> passTimesMs{};
   };
 
   uint32_t gridCellCount() const { return gridCellCount_; }
   uint32_t pressureIterations() const { return pressureIterations_; }
+  VkExtent2D swapchainExtent() const { return extent_; }
   const std::string &deviceName() const { return deviceName_; }
 
-  BenchmarkMetrics collectBenchmarkMetrics() const {
+  GpuTimings collectGpuTimings() const {
+    if (!profilingEnabled_) {
+      throw std::runtime_error("GPU profiling was not enabled.");
+    }
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX),
             "vkWaitForFences");
-    std::array<uint64_t, 2> timestamps{};
-    checkVk(vkGetQueryPoolResults(device_, timestampQueryPool_, 0, 2,
+    std::array<uint64_t, kGpuTimestampQueryCount> timestamps{};
+    const uint32_t queryCount = renderEnabled_
+                                    ? kGpuTimestampQueryCount
+                                    : kComputeTimestampQueryCount;
+    checkVk(vkGetQueryPoolResults(device_, timestampQueryPool_, 0, queryCount,
                                   sizeof(timestamps), timestamps.data(),
                                   sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT |
                                       VK_QUERY_RESULT_WAIT_BIT),
             "vkGetQueryPoolResults");
-    uint64_t timestampDelta = timestamps[1] - timestamps[0];
-    if (timestampValidBits_ < 64U) {
-      timestampDelta &= (uint64_t{1} << timestampValidBits_) - 1U;
-    }
+    const auto elapsedMilliseconds = [&](uint32_t start, uint32_t end) {
+      uint64_t delta = timestamps[end] - timestamps[start];
+      if (timestampValidBits_ < 64U) {
+        delta &= (uint64_t{1} << timestampValidBits_) - 1U;
+      }
+      return static_cast<double>(delta) * timestampPeriodNs_ / 1.0e6;
+    };
 
+    GpuTimings timings;
+    const uint32_t passCount = renderEnabled_ ? 15U : 9U;
+    for (uint32_t pass = 0; pass < passCount; ++pass) {
+      timings.passTimesMs[pass] = elapsedMilliseconds(pass, pass + 1U);
+    }
+    timings.frameTimeMs =
+        elapsedMilliseconds(0, queryCount - 1U);
+    timings.passTimesMs[kGpuFrameTimingIndex] = timings.frameTimeMs;
+    return timings;
+  }
+
+  BenchmarkMetrics collectBenchmarkMetrics() const {
+    const GpuTimings timings = collectGpuTimings();
     const auto *particles = static_cast<const Particle *>(mappedParticles_);
     const auto *gridCounts = static_cast<const uint32_t *>(mappedCounts_);
     const auto *cellTypes = static_cast<const uint32_t *>(mappedCellTypes_);
@@ -489,8 +553,8 @@ public:
     metrics.minPosition.fill(std::numeric_limits<float>::infinity());
     metrics.maxPosition.fill(-std::numeric_limits<float>::infinity());
     std::array<double, 3> positionSum{};
-    metrics.gpuFrameTimeMs =
-        static_cast<double>(timestampDelta) * timestampPeriodNs_ / 1.0e6;
+    metrics.gpuFrameTimeMs = timings.frameTimeMs;
+    metrics.gpuPassTimesMs = timings.passTimesMs;
     for (size_t index = 0; index < particleCount_; ++index) {
       const Particle &particle = particles[index];
       const float x = particle.position[0];
@@ -532,6 +596,12 @@ public:
   }
 
 private:
+  void writeTimestamp(VkPipelineStageFlags2 stage, uint32_t query) {
+    if (profilingEnabled_) {
+      vkCmdWriteTimestamp2(commandBuffer_, stage, timestampQueryPool_, query);
+    }
+  }
+
   uint32_t findMemoryType(uint32_t allowed, VkMemoryPropertyFlags required) {
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(physical_, &memory);
@@ -552,7 +622,7 @@ private:
     std::vector<VkLayerProperties> availableLayers(layerCount);
     vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
     const char *validationLayer = "VK_LAYER_KHRONOS_validation";
-    const bool validationAvailable = std::any_of(
+    const bool validationAvailable = validationEnabled_ && std::any_of(
         availableLayers.begin(), availableLayers.end(), [&](const auto &layer) {
           return std::strcmp(layer.layerName, validationLayer) == 0;
         });
@@ -1376,7 +1446,7 @@ private:
     VkQueryPoolCreateInfo queryPool{
         VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     queryPool.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    queryPool.queryCount = 2;
+    queryPool.queryCount = kGpuTimestampQueryCount;
     checkVk(vkCreateQueryPool(device_, &queryPool, nullptr,
                               &timestampQueryPool_),
             "vkCreateQueryPool");
@@ -1478,6 +1548,9 @@ private:
   size_t particleCount_ = 0;
   bool damBreakBenchmark_ = false;
   bool renderEnabled_ = true;
+  bool collectParticleMetrics_ = false;
+  bool profilingEnabled_ = false;
+  bool validationEnabled_ = true;
   uint32_t gridCellCount_ = 0;
   uint32_t surfaceCellCount_ = 0;
   uint32_t surfaceCubeCount_ = 0;
@@ -1556,6 +1629,20 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
   return DefWindowProcW(window, message, wParam, lParam);
 }
 
+double mean(const std::vector<double> &samples) {
+  if (samples.empty()) return 0.0;
+  return std::accumulate(samples.begin(), samples.end(), 0.0) /
+         static_cast<double>(samples.size());
+}
+
+double percentile(std::vector<double> samples, double fraction) {
+  if (samples.empty()) return 0.0;
+  std::sort(samples.begin(), samples.end());
+  const size_t index = static_cast<size_t>(
+      std::ceil(fraction * static_cast<double>(samples.size()))) - 1U;
+  return samples[std::min(index, samples.size() - 1U)];
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1570,12 +1657,38 @@ int main(int argc, char **argv) {
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
                  "<target-cfl> <output.csv>\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
-                 "<steps> <target-cfl> <output.csv>\n";
+                 "<steps> <target-cfl> <output.csv>\n"
+                 "  cg_particle_preview --benchmark-preview <particle-count> "
+                 "<frames> <output.csv>\n";
     return 0;
   }
   const std::string mode = argc > 1 ? argv[1] : "";
   const bool benchmarkVisible = mode == "--benchmark-visible";
-  if (mode == "--benchmark" || benchmarkVisible) {
+  const bool sustainedPreviewBenchmark = mode == "--benchmark-preview";
+  if (sustainedPreviewBenchmark) {
+    if (argc != 5) {
+      std::cerr << "Usage: cg_particle_preview --benchmark-preview "
+                   "<particle-count> <frames> <output.csv>\n";
+      return 2;
+    }
+    try {
+      count = std::stoull(argv[2]);
+      const unsigned long parsedFrames = std::stoul(argv[3]);
+      if (parsedFrames > UINT32_MAX) {
+        throw std::out_of_range("frame count");
+      }
+      benchmarkSteps = static_cast<uint32_t>(parsedFrames);
+      csvPath = argv[4];
+    } catch (const std::exception &) {
+      std::cerr << "Invalid preview benchmark arguments.\n";
+      return 2;
+    }
+    if (benchmarkSteps == 0) {
+      std::cerr << "Preview benchmark frames must be positive.\n";
+      return 2;
+    }
+    benchmark = true;
+  } else if (mode == "--benchmark" || benchmarkVisible) {
     if (argc != 6) {
       std::cerr << "Usage: cg_particle_preview " << mode
                 << " <particle-count> <steps> <target-cfl> <output.csv>\n";
@@ -1617,23 +1730,32 @@ int main(int argc, char **argv) {
                 << '\n';
       return 1;
     }
-    benchmarkCsv << "# scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,"
-                    "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
-                    "cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,"
-                    "cone_obstacle=center_xz:0.20:0.80,radius:0.12,"
-                    "base_y:0,height:0.32,"
-                    "grid=24x24x24,pressure_iterations=40,"
-                    "particle_count="
-                 << count << ",steps=" << benchmarkSteps << '\n'
-                 << "# target_cfl=" << targetCfl
-                 << ",analytic_initial_volume="
-                 << 0.30 * 0.56 * 0.76 -
-                        3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
-                 << ",volume_metric=occupied-cell-density-estimate,"
-                    "bandwidth=estimated-model\n";
+    if (sustainedPreviewBenchmark) {
+      benchmarkCsv << "# mode=sustained-preview,particle_count=" << count
+                   << ",frames=" << benchmarkSteps
+                   << ",warmup_frames=" << kSustainedPreviewWarmupFrames
+                   << ",fixed_dt=" << kSustainedPreviewDt
+                   << ",validation=disabled\n";
+    } else {
+      benchmarkCsv << "# scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,"
+                      "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
+                      "cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,"
+                      "cone_obstacle=center_xz:0.20:0.80,radius:0.12,"
+                      "base_y:0,height:0.32,"
+                      "grid=24x24x24,pressure_iterations=40,"
+                      "particle_count="
+                   << count << ",steps=" << benchmarkSteps << '\n'
+                   << "# target_cfl=" << targetCfl
+                   << ",analytic_initial_volume="
+                   << 0.30 * 0.56 * 0.76 -
+                          3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
+                   << ",volume_metric=occupied-cell-density-estimate,"
+                      "bandwidth=estimated-model\n";
+    }
     benchmarkCsv << std::setprecision(9);
   }
-  const bool renderEnabled = !benchmark || benchmarkVisible;
+  const bool renderEnabled =
+      !benchmark || benchmarkVisible || sustainedPreviewBenchmark;
   HWND window = nullptr;
   if (renderEnabled) {
     const wchar_t *className = L"CGVulkanPointPreview";
@@ -1671,9 +1793,12 @@ int main(int argc, char **argv) {
   uint32_t completedBenchmarkSteps = 0;
   try {
     PointRenderer renderer;
-    renderer.initialize(window, count, benchmark, renderEnabled);
+    renderer.initialize(window, count, benchmark, renderEnabled,
+                        benchmark && !sustainedPreviewBenchmark, benchmark,
+                        !sustainedPreviewBenchmark);
     double initialEstimatedVolume = 0.0;
-    if (benchmark) {
+    float benchmarkDt = 0.01F;
+    if (benchmark && !sustainedPreviewBenchmark) {
       renderer.draw(0.0F);
       initialEstimatedVolume =
           renderer.collectBenchmarkMetrics().estimatedFluidVolume;
@@ -1686,24 +1811,47 @@ int main(int argc, char **argv) {
                    << "step,dt,max_speed,cfl,initial_fluid_volume,"
                       "estimated_fluid_volume,volume_loss_percent,"
                       "estimated_memory_bandwidth_GBps,"
-                      "gpu_frame_time_ms,host_wall_time_ms\n";
+                      "gpu_frame_time_ms,host_wall_time_ms";
+      for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+        benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+      }
+      benchmarkCsv << '\n';
+      benchmarkCsv.flush();
+    }
+    if (sustainedPreviewBenchmark) {
+      for (uint32_t frame = 0; frame < kSustainedPreviewWarmupFrames;
+           ++frame) {
+        renderer.draw(kSustainedPreviewDt);
+      }
+      (void)renderer.collectGpuTimings();
+      const VkExtent2D extent = renderer.swapchainExtent();
+      benchmarkCsv << "# device=" << renderer.deviceName()
+                   << ",resolution=" << extent.width << 'x' << extent.height
+                   << ",pressure_iterations=" << renderer.pressureIterations()
+                   << '\n'
+                   << "frame,dt,host_frame_ms,gpu_frame_ms";
+      for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+        benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+      }
+      benchmarkCsv << '\n';
       benchmarkCsv.flush();
     }
     auto previous = std::chrono::steady_clock::now();
     auto fpsStart = previous;
     uint32_t frames = 0;
-    float benchmarkDt = 0.01F;
     float maxObservedCfl = 0.0F;
     double maxVolumeErrorPercent = 0.0;
     double totalCfl = 0.0;
     uint32_t movingSteps = 0;
     double totalGpuFrameTimeMs = 0.0;
     double totalHostWallTimeMs = 0.0;
+    std::array<std::vector<double>, kGpuPassTimingCount> gpuPassSamples;
+    std::vector<double> gpuFrameSamples;
     MSG message{};
     bool running = true;
     uint32_t benchmarkStep = 0;
     while (running) {
-      if (!benchmark || benchmarkVisible) {
+      if (!benchmark || benchmarkVisible || sustainedPreviewBenchmark) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
           if (message.message == WM_QUIT) { running = false; break; }
           TranslateMessage(&message);
@@ -1714,10 +1862,74 @@ int main(int argc, char **argv) {
       auto now = std::chrono::steady_clock::now();
       float dt = std::clamp(std::chrono::duration<float>(now - previous).count(), 0.0F, 0.05F);
       previous = now;
-      const float stepDt = benchmark ? benchmarkDt : dt;
+      const float stepDt = sustainedPreviewBenchmark
+                               ? kSustainedPreviewDt
+                               : benchmark ? benchmarkDt : dt;
       const auto stepStart = std::chrono::steady_clock::now();
       renderer.draw(stepDt);
-      if (benchmark) {
+      if (sustainedPreviewBenchmark) {
+        const PointRenderer::GpuTimings timings =
+            renderer.collectGpuTimings();
+        const double hostWallTimeMs =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - stepStart)
+                .count();
+        if (!std::isfinite(timings.frameTimeMs) ||
+            timings.frameTimeMs <= 0.0) {
+          throw std::runtime_error(
+              "Vulkan timestamp query returned an invalid preview frame time.");
+        }
+        benchmarkCsv << (benchmarkStep + 1U) << ',' << stepDt << ','
+                     << hostWallTimeMs << ',' << timings.frameTimeMs;
+        for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+          benchmarkCsv << ',' << timings.passTimesMs[pass];
+          gpuPassSamples[pass].push_back(timings.passTimesMs[pass]);
+        }
+        benchmarkCsv << '\n';
+        if (!benchmarkCsv) {
+          throw std::runtime_error("Failed while writing benchmark CSV: " +
+                                   csvPath.string());
+        }
+        gpuFrameSamples.push_back(timings.frameTimeMs);
+        totalGpuFrameTimeMs += timings.frameTimeMs;
+        totalHostWallTimeMs += hostWallTimeMs;
+        ++benchmarkStep;
+        completedBenchmarkSteps = benchmarkStep;
+        if (benchmarkStep >= benchmarkSteps) {
+          benchmarkCsv.flush();
+          if (!benchmarkCsv) {
+            throw std::runtime_error("Failed while flushing benchmark CSV: " +
+                                     csvPath.string());
+          }
+          const VkExtent2D extent = renderer.swapchainExtent();
+          const double meanHostFrameMs =
+              totalHostWallTimeMs / benchmarkSteps;
+          std::cout << "Sustained preview benchmark complete\n"
+                    << "Particles: " << count << '\n'
+                    << "Resolution: " << extent.width << 'x' << extent.height
+                    << '\n'
+                    << "Warmup frames: " << kSustainedPreviewWarmupFrames
+                    << '\n'
+                    << "Measured frames: " << benchmarkSteps << '\n';
+          if (extent.width != 1920U || extent.height != 1080U) {
+            std::cout << "WARNING: this is not a 1920x1080 result.\n";
+          }
+          std::cout << "Mean host frame time: " << meanHostFrameMs << " ms\n"
+                    << "Effective wall FPS: " << 1000.0 / meanHostFrameMs
+                    << '\n'
+                    << "GPU frame time (mean / p50 / p95): "
+                    << mean(gpuFrameSamples) << " / "
+                    << percentile(gpuFrameSamples, 0.50) << " / "
+                    << percentile(gpuFrameSamples, 0.95) << " ms\n"
+                    << "GPU pass means (ms):\n";
+          for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+            std::cout << "  " << kGpuPassNames[pass] << ": "
+                      << mean(gpuPassSamples[pass]) << '\n';
+          }
+          std::cout << "CSV: " << csvPath.string() << '\n';
+          running = false;
+        }
+      } else if (benchmark) {
         const PointRenderer::BenchmarkMetrics metrics =
             renderer.collectBenchmarkMetrics();
         if (!std::isfinite(metrics.gpuFrameTimeMs) ||
@@ -1751,7 +1963,12 @@ int main(int argc, char **argv) {
                      << metrics.estimatedFluidVolume << ','
                      << volumeLossPercent << ','
                      << estimatedBandwidthGBps << ','
-                     << metrics.gpuFrameTimeMs << ',' << hostWallTimeMs << '\n';
+                     << metrics.gpuFrameTimeMs << ',' << hostWallTimeMs;
+        for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+          benchmarkCsv << ',' << metrics.gpuPassTimesMs[pass];
+          gpuPassSamples[pass].push_back(metrics.gpuPassTimesMs[pass]);
+        }
+        benchmarkCsv << '\n';
         benchmarkCsv.flush();
         if (!benchmarkCsv) {
           throw std::runtime_error("Failed while writing benchmark CSV: " +
@@ -1766,6 +1983,7 @@ int main(int argc, char **argv) {
             std::max(maxVolumeErrorPercent, volumeLossPercent);
         totalGpuFrameTimeMs += metrics.gpuFrameTimeMs;
         totalHostWallTimeMs += hostWallTimeMs;
+        gpuFrameSamples.push_back(metrics.gpuFrameTimeMs);
         ++benchmarkStep;
         completedBenchmarkSteps = benchmarkStep;
 
@@ -1815,7 +2033,19 @@ int main(int argc, char **argv) {
                     << totalGpuFrameTimeMs / benchmarkSteps << " ms\n"
                     << "Mean host wall time: "
                     << totalHostWallTimeMs / benchmarkSteps << " ms\n"
-                    << "CSV: " << csvPath.string() << '\n';
+                    << "GPU frame time (mean / p50 / p95): "
+                    << mean(gpuFrameSamples) << " / "
+                    << percentile(gpuFrameSamples, 0.50) << " / "
+                    << percentile(gpuFrameSamples, 0.95) << " ms\n"
+                    << "GPU pass means (ms):\n";
+          for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
+            const double passMean = mean(gpuPassSamples[pass]);
+            if (passMean > 0.0) {
+              std::cout << "  " << kGpuPassNames[pass] << ": " << passMean
+                       << '\n';
+            }
+          }
+          std::cout << "CSV: " << csvPath.string() << '\n';
           running = false;
         }
       }

@@ -71,6 +71,19 @@ liquid surface mesh. Its title displays step progress, current CFL, and
 estimated volume error. The run exits after the requested number of steps;
 closing the window early marks the run as incomplete.
 
+For a sustained rendering and frame-rate measurement, run:
+
+```powershell
+build\Release\cg_particle_preview.exe --benchmark-preview 50000 600 results\sustained_preview_50k.csv
+```
+
+This performs 120 warm-up frames, then measures the requested number of
+visible 1/60-second frames without per-frame particle readback or Vulkan
+validation overhead. It reports actual swapchain resolution, effective wall
+FPS, GPU frame-time mean/p50/p95, and per-pass GPU timings in the CSV. Treat the
+result as a 1080p benchmark only when the reported resolution is exactly
+`1920x1080`; otherwise the display or window system limited the render extent.
+
 The CSV estimates fluid volume by summing occupied-cell fractions from P2G
 particle counts; `V0` is measured on the unadvanced initial particle state with
 the same grid estimator, and

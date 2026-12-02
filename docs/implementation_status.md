@@ -37,10 +37,9 @@ advection-only reference check; the interactive run separately measures the
 integrated pass chain.
 
 The Vulkan renderer uses a Win32 surface and swapchain, triangle-list surface
-and environment pipelines, and Vulkan 1.3 dynamic rendering. A three-step
-visible smoke test with 50,000 particles completed on the RTX 4060 Laptop GPU
-at a mean GPU frame time of 4.53 ms. This confirms runtime pipeline execution,
-not sustained preview performance or final visual quality.
+and environment pipelines, and Vulkan 1.3 dynamic rendering. The earlier
+three-step visible smoke test (4.53 ms mean GPU time) predates the current MAC
+solver and is not representative of sustained performance.
 
 ## 3D dam-break benchmark
 
@@ -89,6 +88,15 @@ build\Release\cg_particle_preview.exe --benchmark 50000 600 0.1 results\dam_brea
 At target CFL 1, the 120-step run reached a maximum measured CFL of 1.23 and
 48.36% maximum occupied-cell volume error. Larger target CFL values are
 therefore unsuitable for flow-quality validation with this coarse solver.
+
+The new `--benchmark-preview` mode disables validation and per-frame particle
+readback, warms up for 120 frames, then measures a sustained visible run with
+per-pass GPU timestamps. On this session's display, 50,000 particles over 600
+measured frames produced a `1540x941` swapchain, 50.22 effective host FPS,
+19.23 ms mean GPU frame time (20.40 ms p95), and 16.19 ms mean P2G time. This
+identifies P2G as the dominant measured pass, but **is not a 1080p result**:
+the window system limited the swapchain extent. Re-run on a display reporting
+exactly `1920x1080` before comparing against the proposal's 16.6 ms target.
 
 ## Solver scope and remaining proposal validation
 
