@@ -43,7 +43,6 @@ bool inBounds(ivec3 cell) {
 
 void accumulateNeighbor(
     ivec3 neighbor,
-    bool isForwardNeighbor,
     inout float pressure_sum,
     inout float diagonal
 ) {
@@ -55,7 +54,7 @@ void accumulateNeighbor(
     if (neighbor_type == 1u) {
         pressure_sum += pressure_in[neighbor_index];
         diagonal += 1.0;
-    } else if (neighbor_type == 0u && isForwardNeighbor) {
+    } else if (neighbor_type == 0u) {
         diagonal += 1.0;
     }
 }
@@ -81,12 +80,12 @@ void main() {
     float pressure_sum = 0.0;
     float diagonal = 0.0;
 
-    accumulateNeighbor(cell + ivec3(1, 0, 0), true, pressure_sum, diagonal);
-    accumulateNeighbor(cell - ivec3(1, 0, 0), false, pressure_sum, diagonal);
-    accumulateNeighbor(cell + ivec3(0, 1, 0), true, pressure_sum, diagonal);
-    accumulateNeighbor(cell - ivec3(0, 1, 0), false, pressure_sum, diagonal);
-    accumulateNeighbor(cell + ivec3(0, 0, 1), true, pressure_sum, diagonal);
-    accumulateNeighbor(cell - ivec3(0, 0, 1), false, pressure_sum, diagonal);
+    accumulateNeighbor(cell + ivec3(1, 0, 0), pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(1, 0, 0), pressure_sum, diagonal);
+    accumulateNeighbor(cell + ivec3(0, 1, 0), pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(0, 1, 0), pressure_sum, diagonal);
+    accumulateNeighbor(cell + ivec3(0, 0, 1), pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(0, 0, 1), pressure_sum, diagonal);
 
     if (diagonal == 0.0) {
         pressure_out[index] = 0.0;

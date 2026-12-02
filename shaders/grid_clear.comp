@@ -5,6 +5,7 @@
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, binding = 6) writeonly buffer CellTypeBuffer { uint cell_type[]; };
 layout(std430, binding = 7) buffer GridCountBuffer { uint grid_counts[]; };
+layout(std430, binding = 13) buffer GridWeightBuffer { vec4 grid_weights[]; };
 
 // Clears per-step grid accumulators and initializes all cells as air.
 void main() {
@@ -13,5 +14,6 @@ void main() {
     if (index >= count) return;
     grid_velocities[index] = vec3(0.0);
     grid_counts[index] = 0u;
+    grid_weights[index] = vec4(0.0);
     cell_type[index] = 0u;
 }

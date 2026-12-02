@@ -14,6 +14,10 @@ layout(std430, binding = 1) buffer GridBuffer {
     vec3 grid_velocities[]; // liquid velocity in each grid
 };
 
+layout(std430, binding = 12) buffer PreForceGridBuffer {
+    vec3 pre_force_grid_velocities[];
+};
+
 // UBO Uniform Buffer for simulation control (shared variable in Shader)
 layout(std140, binding = 2) uniform SimParams {
     float dt;             // Time step size (Δt)

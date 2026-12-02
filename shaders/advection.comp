@@ -2,6 +2,7 @@
 
 // Include the common data structures (ParticleBuffer, SimParams, etc.)
 #include "common.glsl"
+#include "obstacles.glsl"
 
 // Define the workgroup size (256 particles per workgroup)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -21,16 +22,14 @@ void main() {
     // Formula: new_position = current_position + (velocity * delta_time)
     vec3 next_pos = pos + (vel * params.dt);
 
-    // 4. Apply basic boundary conditions (Keep particles inside the grid)
-    // We use a small epsilon (padding) so particles don't get stuck exactly on the edge
+    // Keep particles in the non-solid interior cells of the simulation grid.
     float epsilon = 0.001;
-    
-    // Calculate the physical limits of the simulation box
-    vec3 min_bounds = vec3(epsilon);
+    float boundary_offset = params.grid_spacing + epsilon;
+    vec3 min_bounds = vec3(boundary_offset);
     vec3 max_bounds = vec3(
-        float(params.grid_size_x) * params.grid_spacing - epsilon,
-        float(params.grid_size_y) * params.grid_spacing - epsilon,
-        float(params.grid_size_z) * params.grid_spacing - epsilon
+        float(params.grid_size_x) * params.grid_spacing - boundary_offset,
+        float(params.grid_size_y) * params.grid_spacing - boundary_offset,
+        float(params.grid_size_z) * params.grid_spacing - boundary_offset
     );
 
     // Clamp the position to ensure it stays within the min and max bounds
@@ -41,31 +40,51 @@ void main() {
     if (next_pos.y <= min_bounds.y || next_pos.y >= max_bounds.y) vel.y = 0.0;
     if (next_pos.z <= min_bounds.z || next_pos.z >= max_bounds.z) vel.z = 0.0;
 
-    const vec3 obstacle_min = vec3(0.54, 0.0, 0.34);
-    const vec3 obstacle_max = vec3(0.68, 0.32, 0.66);
-    bool inside_obstacle =
-        all(greaterThanEqual(next_pos, obstacle_min)) &&
-        all(lessThan(next_pos, obstacle_max));
-    if (inside_obstacle) {
-        if (pos.y >= obstacle_max.y) {
-            next_pos.y = obstacle_max.y + epsilon;
-            vel.y = max(vel.y, 0.0);
-        } else if (pos.x <= obstacle_min.x) {
-            next_pos.x = obstacle_min.x - epsilon;
-            vel.x = min(vel.x, 0.0);
-        } else if (pos.x >= obstacle_max.x) {
-            next_pos.x = obstacle_max.x + epsilon;
-            vel.x = max(vel.x, 0.0);
-        } else if (pos.z <= obstacle_min.z) {
-            next_pos.z = obstacle_min.z - epsilon;
-            vel.z = min(vel.z, 0.0);
-        } else if (pos.z >= obstacle_max.z) {
-            next_pos.z = obstacle_max.z + epsilon;
-            vel.z = max(vel.z, 0.0);
-        } else {
-            next_pos = pos;
-            vel = vec3(0.0);
+    if (insideCube(next_pos)) {
+        float distance_to_face = cube_max.x - next_pos.x;
+        vec3 normal = vec3(1.0, 0.0, 0.0);
+        float distance = next_pos.x - cube_min.x;
+        if (distance < distance_to_face) {
+            distance_to_face = distance;
+            normal = vec3(-1.0, 0.0, 0.0);
         }
+        distance = cube_max.y - next_pos.y;
+        if (distance < distance_to_face) {
+            distance_to_face = distance;
+            normal = vec3(0.0, 1.0, 0.0);
+        }
+        distance = next_pos.z - cube_min.z;
+        if (distance < distance_to_face) {
+            distance_to_face = distance;
+            normal = vec3(0.0, 0.0, -1.0);
+        }
+        distance = cube_max.z - next_pos.z;
+        if (distance < distance_to_face) {
+            distance_to_face = distance;
+            normal = vec3(0.0, 0.0, 1.0);
+        }
+        next_pos += normal * (distance_to_face + epsilon);
+        float inward_speed = dot(vel, normal);
+        if (inward_speed < 0.0) vel -= inward_speed * normal;
+    }
+
+    if (insideCone(next_pos)) {
+        vec2 radial = next_pos.xz - cone_center;
+        float radial_distance = length(radial);
+        vec2 radial_direction =
+            radial_distance > 1e-6 ? radial / radial_distance : vec2(1.0, 0.0);
+        float local_height = next_pos.y - cone_base_y;
+        float radius_at_height =
+            cone_radius * (1.0 - local_height / cone_height);
+        float cone_slope = cone_radius / cone_height;
+        vec3 normal = normalize(vec3(radial_direction.x, cone_slope,
+                                     radial_direction.y));
+        float penetration =
+            (radius_at_height - radial_distance) /
+            sqrt(1.0 + cone_slope * cone_slope);
+        next_pos += normal * (penetration + epsilon);
+        float inward_speed = dot(vel, normal);
+        if (inward_speed < 0.0) vel -= inward_speed * normal;
     }
 
     // 6. Write the updated position and velocity back to the global buffer

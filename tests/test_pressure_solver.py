@@ -38,35 +38,58 @@ def in_bounds(cell, dimensions):
     )
 
 
+def axis_offset(axis):
+    return tuple(1 if component == axis else 0 for component in range(3))
+
+
+def fluid_face(cell, axis, cell_types, dimensions):
+    neighbor = tuple(
+        coordinate + delta
+        for coordinate, delta in zip(cell, axis_offset(axis))
+    )
+    if not in_bounds(cell, dimensions) or not in_bounds(neighbor, dimensions):
+        return False
+
+    current_type = cell_types[flatten(*cell, dimensions)]
+    neighbor_type = cell_types[flatten(*neighbor, dimensions)]
+    return (
+        current_type != SOLID
+        and neighbor_type != SOLID
+        and (current_type == FLUID or neighbor_type == FLUID)
+    )
+
+
 def divergence(velocity, cell_types, dimensions, grid_spacing=1.0):
     result = [0.0] * len(velocity)
     for index, cell_type in enumerate(cell_types):
         if cell_type != FLUID:
             continue
 
-        x, y, z = cell_coordinates(index, dimensions)
-        previous_components = []
-        for previous, axis in (
-            ((x - 1, y, z), 0),
-            ((x, y - 1, z), 1),
-            ((x, y, z - 1), 2),
-        ):
+        cell = cell_coordinates(index, dimensions)
+        divergence_value = 0.0
+        for axis in range(3):
+            high_face = (
+                velocity[index][axis]
+                if fluid_face(cell, axis, cell_types, dimensions)
+                else 0.0
+            )
+            previous = tuple(
+                coordinate - delta
+                for coordinate, delta in zip(cell, axis_offset(axis))
+            )
             previous_index = (
                 flatten(*previous, dimensions)
                 if in_bounds(previous, dimensions)
                 else None
             )
-            previous_components.append(
+            low_face = (
                 velocity[previous_index][axis]
                 if previous_index is not None
-                and cell_types[previous_index] == FLUID
+                and fluid_face(previous, axis, cell_types, dimensions)
                 else 0.0
             )
-
-        result[index] = sum(
-            velocity[index][axis] - previous_components[axis]
-            for axis in range(3)
-        ) / grid_spacing
+            divergence_value += high_face - low_face
+        result[index] = divergence_value / grid_spacing
     return result
 
 
@@ -102,9 +125,7 @@ def pressure_solve(
                 if neighbor_type == FLUID:
                     pressure_sum += pressure[neighbor_index]
                     diagonal += 1
-                elif neighbor_type == AIR and offset in (
-                    (1, 0, 0), (0, 1, 0), (0, 0, 1)
-                ):
+                elif neighbor_type == AIR:
                     diagonal += 1
 
             if diagonal:
@@ -128,25 +149,36 @@ def project(
     grid_spacing=1.0,
 ):
     result = [component[:] for component in velocity]
-    for index, cell_type in enumerate(cell_types):
-        if cell_type != FLUID:
-            continue
-
+    for index in range(len(cell_types)):
         cell = cell_coordinates(index, dimensions)
-        center_pressure = pressure[index]
         for axis in range(3):
             neighbor = tuple(
-                coordinate + (1 if direction == axis else 0)
-                for direction, coordinate in enumerate(cell)
+                coordinate + delta
+                for coordinate, delta in zip(cell, axis_offset(axis))
             )
-            neighbor_pressure = center_pressure
-            if in_bounds(neighbor, dimensions):
-                neighbor_index = flatten(*neighbor, dimensions)
-                neighbor_type = cell_types[neighbor_index]
-                if neighbor_type == FLUID:
-                    neighbor_pressure = pressure[neighbor_index]
-                elif neighbor_type == AIR:
-                    neighbor_pressure = 0.0
+            if not in_bounds(neighbor, dimensions):
+                result[index][axis] = 0.0
+                continue
+
+            neighbor_index = flatten(*neighbor, dimensions)
+            current_type = cell_types[index]
+            neighbor_type = cell_types[neighbor_index]
+            if (
+                current_type == SOLID
+                or neighbor_type == SOLID
+                or (current_type == AIR and neighbor_type == AIR)
+            ):
+                result[index][axis] = 0.0
+                continue
+
+            center_pressure = (
+                pressure[index] if current_type == FLUID else 0.0
+            )
+            neighbor_pressure = (
+                pressure[neighbor_index]
+                if neighbor_type == FLUID
+                else 0.0
+            )
 
             result[index][axis] -= (
                 dt
@@ -185,9 +217,7 @@ def pressure_residual_rms(
             if neighbor_type == FLUID:
                 pressure_sum += pressure[neighbor_index]
                 diagonal += 1
-            elif neighbor_type == AIR and offset in (
-                (1, 0, 0), (0, 1, 0), (0, 0, 1)
-            ):
+            elif neighbor_type == AIR:
                 diagonal += 1
 
         if diagonal:
@@ -328,7 +358,7 @@ class PressureSolverTest(unittest.TestCase):
 
         self.assertLess(after, before * 0.01)
 
-    def test_air_and_solid_neighbors_have_different_pressure_boundaries(self):
+    def test_air_pressure_boundary_is_symmetric_and_solid_is_neumann(self):
         dimensions = (3, 3, 3)
         center = flatten(1, 1, 1, dimensions)
         divergence_values = [0.0] * 27
@@ -358,9 +388,11 @@ class PressureSolverTest(unittest.TestCase):
             dimensions,
             iterations=1,
         )
-        self.assertEqual(negative_air_pressure[center], 0.0)
+        self.assertAlmostEqual(
+            negative_air_pressure[center], air_pressure[center]
+        )
 
-    def test_nonfluid_pressure_and_velocity_are_not_updated(self):
+    def test_nonfluid_pressure_is_zero_and_solid_faces_are_blocked(self):
         dimensions = (3, 3, 3)
         cell_types = [SOLID] * 27
         center = flatten(1, 1, 1, dimensions)
@@ -380,7 +412,7 @@ class PressureSolverTest(unittest.TestCase):
         for index, cell_type in enumerate(cell_types):
             if cell_type != FLUID:
                 self.assertEqual(pressure[index], 0.0)
-                self.assertEqual(projected[index], velocity[index])
+                self.assertEqual(projected[index], [0.0, 0.0, 0.0])
 
     def test_projection_is_invariant_to_dt_scaling_at_fixed_iterations(self):
         dimensions = (8, 8, 8)
@@ -420,6 +452,35 @@ class PressureSolverTest(unittest.TestCase):
             for a, b in zip(first, second)
         )
         self.assertLess(max_difference, 1e-12)
+
+    def test_vertical_flow_does_not_create_horizontal_drift(self):
+        dimensions = (7, 7, 7)
+        cell_types = [SOLID] * (7 ** 3)
+        velocity = [[0.0, 0.0, 0.0] for _ in cell_types]
+        for z in range(7):
+            for y in range(7):
+                for x in range(7):
+                    index = flatten(x, y, z, dimensions)
+                    if 1 <= x <= 5 and 1 <= z <= 5 and 2 <= y <= 4:
+                        cell_types[index] = FLUID
+                    elif 1 <= x <= 5 and 1 <= z <= 5 and y in (1, 5):
+                        cell_types[index] = AIR
+                    velocity[index][1] = float(y)
+
+        pressure = pressure_solve(
+            divergence(velocity, cell_types, dimensions),
+            cell_types,
+            dimensions,
+            iterations=100,
+        )
+        projected = project(velocity, pressure, cell_types, dimensions)
+
+        horizontal_speed = max(
+            abs(component)
+            for face_velocity in projected
+            for component in (face_velocity[0], face_velocity[2])
+        )
+        self.assertLess(horizontal_speed, 1e-5)
 
 
 if __name__ == "__main__":

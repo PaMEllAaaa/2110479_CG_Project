@@ -12,8 +12,8 @@ step at that scale on a consumer GPU.
   positions into a 40^3 density field, blurs it, and extracts a triangle mesh
   with a GPU marching-cubes surface pass.
 - The mesh uses density-gradient normals and an opaque lit material. A static
-  environment mesh supplies the floor, two open boundary walls, and solid
-  orange obstacle; water refraction and a skybox are not implemented.
+  environment mesh supplies the floor, two open boundary walls, a solid orange
+  cube, and an upright cone; water refraction and a skybox are not implemented.
 - GPU barriers order all dependent simulation, density, extraction, indirect
   draw, and vertex-read operations. There is no per-frame particle readback or
   CPU mesh upload.
@@ -45,14 +45,18 @@ not sustained preview performance or final visual quality.
 ## 3D dam-break benchmark
 
 The benchmark now has a unit-cube domain, a 24^3 grid, a dam block
-`[0.12, 0.42] x [0.12, 0.68] x [0.12, 0.88]`, and a solid obstacle
-`[0.54, 0.68] x [0, 0.32] x [0.34, 0.66]`. The visible mode uses a perspective
-camera, depth testing, floor and boundary-wall geometry, and a solid obstacle
-mesh. `--benchmark` is compute-only and creates no Win32 window or swapchain;
-`--benchmark-visible` renders the same simulation state.
+`[0.12, 0.42] x [0.12, 0.68] x [0.12, 0.88]`, a cube obstacle
+`[0.72, 0.88] x [0, 0.16] x [0.12, 0.28]`, and an upright cone centered at
+`(x,z) = (0.20, 0.80)` with radius `0.12` and height `0.32`. The cube center
+is `(x,z) = (0.80, 0.20)`, placing the pair on opposite diagonal corners.
+The visible mode uses a
+perspective camera, depth testing, floor and boundary-wall geometry, and solid
+cube and cone meshes. `--benchmark` is compute-only and creates no Win32
+window or swapchain; `--benchmark-visible` renders the same simulation state.
 
-The 50,000-particle, 1,800-step headless run is saved at
-`results/dam_break_50k_1800_cfl5.csv`. On the available RTX 4060 Laptop GPU:
+The earlier 50,000-particle, 1,800-step CFL-5 run below records the previous
+cell-centered solver and is retained as a historical baseline. On the available
+RTX 4060 Laptop GPU:
 
 - Mean GPU timestamp: 16.99 ms/step; maximum: 22.01 ms.
 - Mean host wall time including readback/metrics: 62.20 ms/step.
@@ -66,23 +70,35 @@ The volume estimate uses the P2G cell counts, caps each cell's occupancy at its
 rest-density estimate. It obtains `V0` from an unadvanced initial-state P2G
 pass using that same grid estimator, then compares each `Vt` using
 `abs(Vt - V0) / V0 * 100`. It is a useful diagnostic for this coarse grid, not
-a validated free-surface volume measurement. The results show
-that this implementation does **not** meet the proposal's CFL=5 or volume-loss
-criteria; they must not be presented as a successful FLIP/ST-FLIP evaluation.
+a validated free-surface volume measurement. That baseline did **not** meet the proposal's CFL=5 or volume-loss criteria and
+must not be presented as a successful FLIP/ST-FLIP evaluation.
 
-Run the benchmark with:
+The current MAC-grid solver was then run at 50,000 particles. At target CFL 0.1
+for 600 steps, measured CFL averaged 0.0993 (maximum 0.1186), particles remained
+moving for all 600 steps, and the maximum occupied-cell volume error estimate
+was 12.24%. Mean GPU time was 30.67 ms/step and host wall time was 101.24
+ms/step. Final particle mean was `(x,y,z) = (0.622, 0.139, 0.523)`, consistent
+with the dam spreading across the floor. This is a substantial improvement
+over the old CFL-5 run, but still does not establish physical accuracy or meet
+the 60-FPS target.
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break_50k_1800_cfl5.csv
+build\Release\cg_particle_preview.exe --benchmark 50000 600 0.1 results\dam_break_cfl01.csv
 ```
+
+At target CFL 1, the 120-step run reached a maximum measured CFL of 1.23 and
+48.36% maximum occupied-cell volume error. Larger target CFL values are
+therefore unsuitable for flow-quality validation with this coarse solver.
 
 ## Solver scope and remaining proposal validation
 
-This integrated pass chain is a working baseline, not a validated Standard
-FLIP/ST-FLIP implementation. P2G deposits each particle into one nearest cell;
-G2P samples one nearest cell and overwrites particle velocity (PIC-style).
-Trilinear transfers, FLIP velocity deltas, ST-FLIP temporal transfer, and a
-quantitative pressure residual check are not implemented in this integration.
+This integrated pass chain is an experimental, coarse-grid FLIP/PIC solver, not
+a validated Standard FLIP/ST-FLIP implementation. P2G and G2P use
+component-wise trilinear weights on staggered MAC velocity faces, with pressure
+stored at cell centers. G2P blends a 95% FLIP velocity delta with a 5% PIC
+sample; pre-force face velocities are retained to calculate the delta.
+ST-FLIP temporal transfer and an integrated GPU pressure-residual measurement
+are not implemented.
 The estimated bandwidth must be replaced with hardware performance counters
 when available. Density-profile error, a physically validated volume metric,
 Standard FLIP-vs-ST-FLIP comparison, and 50k-500k full-step benchmarks remain

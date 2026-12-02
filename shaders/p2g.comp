@@ -7,6 +7,7 @@
 // In case Build (e.g. glslang) support include file
 // If not suppport, bring 3 structs from common.glsl here
 #include "common.glsl"
+#include "obstacles.glsl"
 
 // Set Workgroup size (processing 256 particles/group)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -16,79 +17,117 @@ layout(std430, binding = 7) buffer GridCountBuffer {
     uint grid_counts[];
 };
 
-// Function for coordinate transformation from 3D coordinate into 1D Index in SSBO (backup plan: Flattened 1D SSBO)
+layout(std430, binding = 13) buffer GridWeightBuffer {
+    vec4 grid_weights[];
+};
+
 int getGridIndex(ivec3 cell) {
     return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
 }
 
-// ---------------------------------------------------------
-// Function Hash Pattern (PCG Hash)
-// reduce noise in liquid simulation
-// ---------------------------------------------------------
-uint pcg_hash(uint seed) {
-    uint state = seed * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(params.grid_size_x,
+                                    params.grid_size_y,
+                                    params.grid_size_z)));
 }
 
-// Convert Hash (uint) into float in range [-0.5, 0.5]
-float random_jitter(uint seed) {
-    uint hash_val = pcg_hash(seed);
-    float rand_float = float(hash_val) * (1.0 / 4294967296.0); // Convert into [0, 1]
-    return rand_float - 0.5; // tranforming into range [-0.5, 0.5]
+bool isSolidCell(ivec3 cell) {
+    if (!inBounds(cell) || cell.x == 0 || cell.y == 0 || cell.z == 0 ||
+        cell.x + 1 == params.grid_size_x ||
+        cell.y + 1 == params.grid_size_y ||
+        cell.z + 1 == params.grid_size_z) {
+        return true;
+    }
+    vec3 center = (vec3(cell) + vec3(0.5)) * params.grid_spacing;
+    return insideObstacle(center);
+}
+
+bool canReceiveWeight(ivec3 cell, int axis) {
+    ivec3 neighbor = cell;
+    neighbor[axis] += 1;
+    return inBounds(cell) && inBounds(neighbor) &&
+           !isSolidCell(cell) && !isSolidCell(neighbor);
+}
+
+vec3 componentOffset(int axis) {
+    if (axis == 0) return vec3(1.0, 0.5, 0.5);
+    if (axis == 1) return vec3(0.5, 1.0, 0.5);
+    return vec3(0.5, 0.5, 1.0);
+}
+
+float interpolationWeight(vec3 fraction, ivec3 corner) {
+    return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
+           (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
+           (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
 }
 
 void main() {
-    // 1. Index of current particle
     uint index = gl_GlobalInvocationID.x;
-
     if (index >= params.particle_count) return;
 
-    // 2. Position and Velocity of current particle
     vec3 pos = particles[index].position;
     vec3 vel = particles[index].velocity;
-    vel.y -= params.gravity * params.dt;
+    ivec3 occupancy_cell = ivec3(pos / params.grid_spacing);
+    if (isSolidCell(occupancy_cell)) {
+        float nearest_distance = 1e30;
+        occupancy_cell = ivec3(-1);
+        for (int z = -1; z <= 1; ++z) {
+            for (int y = -1; y <= 1; ++y) {
+                for (int x = -1; x <= 1; ++x) {
+                    ivec3 candidate =
+                        ivec3(pos / params.grid_spacing) + ivec3(x, y, z);
+                    if (isSolidCell(candidate)) continue;
+                    vec3 center =
+                        (vec3(candidate) + vec3(0.5)) * params.grid_spacing;
+                    float distance_squared = dot(center - pos, center - pos);
+                    if (distance_squared < nearest_distance) {
+                        nearest_distance = distance_squared;
+                        occupancy_cell = candidate;
+                    }
+                }
+            }
+        }
+    }
+    if (!inBounds(occupancy_cell)) return;
+    atomicAdd(grid_counts[getGridIndex(occupancy_cell)], 1u);
 
-    // ---------------------------------------------------------
-    // Spatiotemporal Jittering in time dimension
-    // ---------------------------------------------------------
-    // create Seed from particle's ID + Frame Count (random in each frame)
-    uint seed = index + (params.frame_count * 1999u);
-    
-    // get Jitter value in range [-0.5, 0.5]
-    float jitter_val = random_jitter(seed);
-    
-    // Time step Advance the particle position along the time dimension by a half time step.
-    // Equation: Pos_new = Pos_old + Velocity * (Jitter * dt)
-    vec3 jittered_pos = pos + (vel * (jitter_val * params.dt));
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 grid_position =
+            pos / params.grid_spacing - componentOffset(axis);
+        ivec3 base_cell = ivec3(floor(grid_position));
+        vec3 fraction = fract(grid_position);
+        float valid_weight_sum = 0.0;
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec3 corner = ivec3(x, y, z);
+                    ivec3 cell = base_cell + corner;
+                    if (canReceiveWeight(cell, axis)) {
+                        valid_weight_sum +=
+                            interpolationWeight(fraction, corner);
+                    }
+                }
+            }
+        }
 
-    // 3. Find Grid position where this particle belongs
-    ivec3 cell = ivec3(jittered_pos / params.grid_spacing);
-    
-    // Check that the particle stays in Grid boundary
-    if (cell.x >= 0 && cell.x < params.grid_size_x &&
-        cell.y >= 0 && cell.y < params.grid_size_y &&
-        cell.z >= 0 && cell.z < params.grid_size_z) {
-        
-        int gridIndex = getGridIndex(cell);
-
-        // 4. Distribute the speed in Grid (Scatter)
-#ifdef USE_FLOAT_ATOMIC
-        // plan A: normal Float Atomic (GPU support and extention enable)
-        atomicAdd(grid_velocities[gridIndex].x, vel.x);
-        atomicAdd(grid_velocities[gridIndex].y, vel.y);
-        atomicAdd(grid_velocities[gridIndex].z, vel.z);
-        atomicAdd(grid_counts[gridIndex], 1u);
-#else
-        // plan B: Fixed-point scaling convert Float into Integer by multiplying 10^6
-        // Remark: In GridBuffer use uint grid_velocities[] instead of vec3
-        uint scaled_vx = floatBitsToUint(vel.x * 1000000.0);
-        uint scaled_vy = floatBitsToUint(vel.y * 1000000.0);
-        uint scaled_vz = floatBitsToUint(vel.z * 1000000.0);
-        
-        atomicAdd(grid_velocities_x[gridIndex], scaled_vx);
-        atomicAdd(grid_velocities_y[gridIndex], scaled_vy);
-        atomicAdd(grid_velocities_z[gridIndex], scaled_vz);
-#endif
+        if (valid_weight_sum <= 0.0) continue;
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec3 corner = ivec3(x, y, z);
+                    ivec3 cell = base_cell + corner;
+                    if (!canReceiveWeight(cell, axis)) continue;
+                    float weight =
+                        interpolationWeight(fraction, corner) /
+                        valid_weight_sum;
+                    if (weight <= 0.0) continue;
+                    int grid_index = getGridIndex(cell);
+                    atomicAdd(grid_velocities[grid_index][axis],
+                              vel[axis] * weight);
+                    atomicAdd(grid_weights[grid_index][axis], weight);
+                }
+            }
+        }
     }
 }

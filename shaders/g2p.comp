@@ -6,40 +6,86 @@
 // Define the workgroup size (256 particles per workgroup)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
 // Helper function to map 3D grid coordinates to a 1D index
 int getGridIndex(ivec3 cell) {
     return cell.x + (cell.y * params.grid_size_x) + (cell.z * params.grid_size_x * params.grid_size_y);
 }
 
-void main() {
-    // 1. Get the current particle index from the global invocation ID
-    uint index = gl_GlobalInvocationID.x;
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(params.grid_size_x,
+                                    params.grid_size_y,
+                                    params.grid_size_z)));
+}
 
-    // (Optional) Prevent out-of-bounds access if total_particles is passed in UBO
+ivec3 axisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
+
+vec3 componentOffset(int axis) {
+    if (axis == 0) return vec3(1.0, 0.5, 0.5);
+    if (axis == 1) return vec3(0.5, 1.0, 0.5);
+    return vec3(0.5, 0.5, 1.0);
+}
+
+bool isFluidFace(ivec3 cell, int axis) {
+    ivec3 neighbor = cell + axisOffset(axis);
+    if (!inBounds(cell) || !inBounds(neighbor)) return false;
+    uint current_type = cell_type[getGridIndex(cell)];
+    uint neighbor_type = cell_type[getGridIndex(neighbor)];
+    return current_type != 2u && neighbor_type != 2u &&
+           (current_type == 1u || neighbor_type == 1u);
+}
+
+float interpolationWeight(vec3 fraction, ivec3 corner) {
+    return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
+           (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
+           (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
     if (index >= params.particle_count) return;
 
-    // 2. Read the particle's current position
     vec3 pos = particles[index].position;
+    vec3 pic_velocity = vec3(0.0);
+    vec3 pre_force_velocity = vec3(0.0);
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 grid_position =
+            pos / params.grid_spacing - componentOffset(axis);
+        ivec3 base_cell = ivec3(floor(grid_position));
+        vec3 fraction = fract(grid_position);
+        float total_weight = 0.0;
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec3 corner = ivec3(x, y, z);
+                    ivec3 cell = base_cell + corner;
+                    if (!isFluidFace(cell, axis)) continue;
+                    float weight = interpolationWeight(fraction, corner);
+                    int grid_index = getGridIndex(cell);
+                    pic_velocity[axis] +=
+                        grid_velocities[grid_index][axis] * weight;
+                    pre_force_velocity[axis] +=
+                        pre_force_grid_velocities[grid_index][axis] * weight;
+                    total_weight += weight;
+                }
+            }
+        }
 
-    // 3. Find the corresponding grid cell for this particle
-    ivec3 cell = ivec3(pos / params.grid_spacing);
-
-    // 4. Ensure the particle is within the valid grid boundaries
-    if (cell.x >= 0 && cell.x < params.grid_size_x &&
-        cell.y >= 0 && cell.y < params.grid_size_y &&
-        cell.z >= 0 && cell.z < params.grid_size_z) {
-
-        // Get the flattened 1D index for the GridBuffer
-        int gridIndex = getGridIndex(cell);
-
-        // 5. Fetch the updated velocity from the grid
-        // Note: A production FLIP solver usually uses trilinear interpolation 
-        // across 8 neighboring cells. This version uses the nearest cell for simplicity.
-        vec3 grid_vel = grid_velocities[gridIndex];
-
-        // 6. Update the particle's velocity
-        // For a basic PIC (Particle-In-Cell) update, we just overwrite the velocity.
-        // A full FLIP update would blend this with the particle's previous velocity.
-        particles[index].velocity = grid_vel;
+        if (total_weight > 0.0) {
+            pic_velocity[axis] /= total_weight;
+            pre_force_velocity[axis] /= total_weight;
+        }
     }
+
+    vec3 flip_velocity = particles[index].velocity +
+                         pic_velocity - pre_force_velocity;
+    particles[index].velocity = mix(pic_velocity, flip_velocity, 0.95);
 }

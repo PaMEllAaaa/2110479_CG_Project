@@ -33,19 +33,25 @@ enables Vulkan validation by default; `--no-validation` disables it explicitly.
 
 The headless executable runs the particle-advection CPU-reference check and the
 Vulkan smoke test. The interactive preview runs the current GPU pass chain and
-renders its output. This integration uses a simple one-cell P2G deposit and
-nearest-cell PIC-style G2P transfer as a working baseline; it is not yet a
-validated Standard FLIP/ST-FLIP solver.
+renders its output. Particle velocity is transferred to and from staggered
+MAC-grid faces with component-wise trilinear weights; pressure remains
+cell-centered. G2P blends a 95% FLIP velocity delta with a 5% PIC sample. This
+remains an experimental, coarse-grid solver and is not a validated Standard
+FLIP/ST-FLIP implementation.
 
 ## Dam-break benchmark
 
 The Windows preview includes a 3D dam-break scene in a unit-cube domain. The
 initial fluid block spans `[0.12, 0.42] x [0.12, 0.68] x [0.12, 0.88]`; a
-solid obstacle spans `[0.54, 0.68] x [0, 0.32] x [0.34, 0.66]`. The simulation
+cube spans `[0.72, 0.88] x [0, 0.16] x [0.12, 0.28]`, and an upright cone
+has base center `(x,z) = (0.20, 0.80)`, radius `0.12`, and height `0.32`.
+The cube center `(x,z) = (0.80, 0.20)` and cone center are on opposite
+diagonal corners. Both are
+solid in the simulation and rendered as environment geometry. The simulation
 grid is `24^3` with 40 Jacobi iterations. The visible preview reconstructs the
-liquid surface on a separate `40^3` mesh grid and shows a floor, two open
-boundary walls, and the obstacle as solid geometry. Run the fixed-step
-compute-only benchmark and write per-step measurements to CSV:
+liquid surface on a separate `40^3` mesh grid and shows a floor and two open
+boundary walls. Run the adaptive-CFL compute-only benchmark and write per-step
+measurements to CSV:
 
 ```powershell
 build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break.csv
@@ -53,9 +59,11 @@ build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break
 
 The arguments are particle count, step count, target CFL, and CSV path. This
 mode creates no window or swapchain, adapts `dt` from the previous step's
-maximum particle speed, and records measured CFL, GPU timestamp duration,
-host wall time, volume estimate, and estimated memory bandwidth. The bandwidth
-is a traffic model, not a hardware performance-counter measurement.
+maximum particle speed and gravity, and records measured CFL, GPU timestamp
+duration, host wall time, volume estimate, and estimated memory bandwidth. Use
+a target CFL of `0.1` for flow-quality checks; larger values are stress tests
+and can cause substantial particle clustering. The bandwidth is a traffic
+model, not a hardware performance-counter measurement.
 
 Use `--benchmark-visible` instead of `--benchmark` to show the same dam-break
 run with perspective projection, depth testing, environment geometry, and the
@@ -68,6 +76,5 @@ particle counts; `V0` is measured on the unadvanced initial particle state with
 the same grid estimator, and
 `volume_loss_percent` is `abs(Vt - V0) / V0 * 100`. This grid-occupancy estimate
 is sensitive to particle clustering and is not an exact free-surface volume
-measurement. The current transfer is PIC-style and strongly dissipative, so
-benchmark results remain diagnostic and do not validate FLIP/ST-FLIP stability
-or accuracy.
+measurement. Benchmark results remain diagnostic and do not validate
+FLIP/ST-FLIP stability or accuracy.

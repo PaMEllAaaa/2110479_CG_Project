@@ -74,6 +74,32 @@ struct SimulationParameters {
   uint32_t frameCount, particleCount;
 };
 
+using Position3 = std::array<float, 3>;
+constexpr float kGravity = 9.8F;
+constexpr Position3 kCubeMin{0.72F, 0.0F, 0.12F};
+constexpr Position3 kCubeMax{0.88F, 0.16F, 0.28F};
+constexpr float kConeCenterX = 0.20F;
+constexpr float kConeCenterZ = 0.80F;
+constexpr float kConeBaseY = 0.0F;
+constexpr float kConeRadius = 0.12F;
+constexpr float kConeHeight = 0.32F;
+
+bool insideSceneObstacle(float x, float y, float z) {
+  const bool insideCube =
+      x >= kCubeMin[0] && x < kCubeMax[0] &&
+      y >= kCubeMin[1] && y < kCubeMax[1] &&
+      z >= kCubeMin[2] && z < kCubeMax[2];
+  const float coneHeight = y - kConeBaseY;
+  if (coneHeight < 0.0F || coneHeight > kConeHeight) return insideCube;
+  const float coneRadius =
+      kConeRadius * (1.0F - coneHeight / kConeHeight);
+  const float offsetX = x - kConeCenterX;
+  const float offsetZ = z - kConeCenterZ;
+  const bool insideCone =
+      offsetX * offsetX + offsetZ * offsetZ < coneRadius * coneRadius;
+  return insideCube || insideCone;
+}
+
 // Owns the Win32 Vulkan surface, swapchain, dynamic-rendering pipeline, and point buffer.
 class PointRenderer {
 public:
@@ -426,6 +452,9 @@ public:
 
   struct BenchmarkMetrics {
     float maxSpeed = 0.0F;
+    std::array<float, 3> minPosition{};
+    std::array<float, 3> maxPosition{};
+    std::array<double, 3> meanPosition{};
     double estimatedFluidVolume = 0.0;
     double gpuFrameTimeMs = 0.0;
   };
@@ -457,6 +486,9 @@ public:
     const double restParticlesPerCell =
         static_cast<double>(particleCount_) * cellVolume / initialDamVolume;
     BenchmarkMetrics metrics;
+    metrics.minPosition.fill(std::numeric_limits<float>::infinity());
+    metrics.maxPosition.fill(-std::numeric_limits<float>::infinity());
+    std::array<double, 3> positionSum{};
     metrics.gpuFrameTimeMs =
         static_cast<double>(timestampDelta) * timestampPeriodNs_ / 1.0e6;
     for (size_t index = 0; index < particleCount_; ++index) {
@@ -475,6 +507,17 @@ public:
 
       const float speedSquared = vx * vx + vy * vy + vz * vz;
       metrics.maxSpeed = std::max(metrics.maxSpeed, std::sqrt(speedSquared));
+      for (size_t axis = 0; axis < 3; ++axis) {
+        metrics.minPosition[axis] =
+            std::min(metrics.minPosition[axis], particle.position[axis]);
+        metrics.maxPosition[axis] =
+            std::max(metrics.maxPosition[axis], particle.position[axis]);
+        positionSum[axis] += particle.position[axis];
+      }
+    }
+    for (size_t axis = 0; axis < 3; ++axis) {
+      metrics.meanPosition[axis] =
+          positionSum[axis] / static_cast<double>(particleCount_);
     }
 
     for (uint32_t index = 0; index < gridCellCount_; ++index) {
@@ -794,6 +837,8 @@ private:
         static_cast<VkDeviceSize>(surfaceCubeCount_) * maxVerticesPerCube;
     const VkDeviceSize gridBytes = static_cast<VkDeviceSize>(gridCellCount_) * 16;
     const VkDeviceSize scalarBytes = static_cast<VkDeviceSize>(gridCellCount_) * sizeof(uint32_t);
+    const VkDeviceSize gridWeightBytes =
+        static_cast<VkDeviceSize>(gridCellCount_) * 16;
     createMappedBuffer(particleCount_ * sizeof(Particle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        particleBuffer_, particleMemory_, &mappedParticles_);
     auto *particles = static_cast<Particle *>(mappedParticles_);
@@ -803,23 +848,43 @@ private:
       std::uniform_real_distribution<float> yPosition(0.12F, 0.68F);
       std::uniform_real_distribution<float> zPosition(0.12F, 0.88F);
       for (size_t i = 0; i < particleCount_; ++i) {
-        particles[i] = {{xPosition(random), yPosition(random), zPosition(random), 0.0F},
+        Position3 position{};
+        do {
+          position = {xPosition(random), yPosition(random), zPosition(random)};
+        } while (insideSceneObstacle(position[0], position[1], position[2]));
+        particles[i] = {{position[0], position[1], position[2], 0.0F},
                         {0.0F, 0.0F, 0.0F, 0.0F}};
       }
     } else {
       std::uniform_real_distribution<float> position(0.18F, 0.82F);
       std::uniform_real_distribution<float> velocity(-0.12F, 0.12F);
-      for (size_t i = 0; i < particleCount_; ++i)
-        particles[i] = {{position(random), position(random), position(random), 0.0F},
-                        {velocity(random), velocity(random), velocity(random), 0.0F}};
+      for (size_t i = 0; i < particleCount_; ++i) {
+        Position3 particlePosition{};
+        do {
+          particlePosition = {
+              position(random), position(random), position(random)};
+        } while (insideSceneObstacle(particlePosition[0],
+                                     particlePosition[1],
+                                     particlePosition[2]));
+        particles[i] = {{particlePosition[0], particlePosition[1],
+                         particlePosition[2], 0.0F},
+                        {velocity(random), velocity(random), velocity(random),
+                         0.0F}};
+      }
     }
     createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                        parameterBuffer_, parameterMemory_, &mappedParameters_);
     *static_cast<SimulationParameters *>(mappedParameters_) =
-        {1.0F / 144.0F, 9.8F, 1.0F / resolution,
+        {1.0F / 144.0F, kGravity, 1.0F / resolution,
          static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
          static_cast<int32_t>(resolution), 0U, static_cast<uint32_t>(particleCount_)};
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gridBuffer_, gridMemory_, &mappedGrid_);
+    createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       preForceGridBuffer_, preForceGridMemory_,
+                       &mappedPreForceGrid_);
+    createMappedBuffer(gridWeightBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       gridWeightBuffer_, gridWeightMemory_,
+                       &mappedGridWeights_);
     createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, countBuffer_, countMemory_, &mappedCounts_);
     createMappedBuffer(scalarBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, cellTypeBuffer_, cellTypeMemory_, &mappedCellTypes_);
     createMappedBuffer(static_cast<VkDeviceSize>(gridCellCount_) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -854,14 +919,21 @@ private:
                                      Position normal, Color color) {
       constexpr uint32_t indices[] = {0, 1, 2, 0, 2, 3};
       for (uint32_t index : indices) {
-        vertices.push_back(
-            {corners[index], normal, color});
+        vertices.push_back({corners[index], normal, color});
       }
     };
+    const auto addTriangle =
+        [&vertices](Position a, Position b, Position c, Position normalA,
+                    Position normalB, Position normalC, Color color) {
+          vertices.push_back({a, normalA, color});
+          vertices.push_back({b, normalB, color});
+          vertices.push_back({c, normalC, color});
+        };
 
     const Color floorColor{0.16F, 0.20F, 0.25F, 1.0F};
     const Color wallColor{0.075F, 0.11F, 0.16F, 1.0F};
-    const Color obstacleColor{0.92F, 0.34F, 0.12F, 1.0F};
+    const Color cubeColor{0.92F, 0.34F, 0.12F, 1.0F};
+    const Color coneColor{0.98F, 0.61F, 0.18F, 1.0F};
     addQuad({Position{0.0F, 0.0F, 0.0F}, Position{0.0F, 0.0F, 1.0F},
              Position{1.0F, 0.0F, 1.0F}, Position{1.0F, 0.0F, 0.0F}},
             {0.0F, 1.0F, 0.0F}, floorColor);
@@ -872,29 +944,54 @@ private:
              Position{0.0F, 1.0F, 0.0F}, Position{0.0F, 1.0F, 1.0F}},
             {1.0F, 0.0F, 0.0F}, wallColor);
 
-    constexpr Position obstacleMin{0.54F, 0.0F, 0.34F};
-    constexpr Position obstacleMax{0.68F, 0.32F, 0.66F};
-    const float x0 = obstacleMin[0];
-    const float x1 = obstacleMax[0];
-    const float y0 = obstacleMin[1];
-    const float y1 = obstacleMax[1];
-    const float z0 = obstacleMin[2];
-    const float z1 = obstacleMax[2];
+    const float x0 = kCubeMin[0];
+    const float x1 = kCubeMax[0];
+    const float y0 = kCubeMin[1];
+    const float y1 = kCubeMax[1];
+    const float z0 = kCubeMin[2];
+    const float z1 = kCubeMax[2];
     addQuad({Position{x0, y0, z1}, Position{x1, y0, z1},
              Position{x1, y1, z1}, Position{x0, y1, z1}},
-            {0.0F, 0.0F, 1.0F}, obstacleColor);
+            {0.0F, 0.0F, 1.0F}, cubeColor);
     addQuad({Position{x1, y0, z0}, Position{x0, y0, z0},
              Position{x0, y1, z0}, Position{x1, y1, z0}},
-            {0.0F, 0.0F, -1.0F}, obstacleColor);
+            {0.0F, 0.0F, -1.0F}, cubeColor);
     addQuad({Position{x1, y0, z1}, Position{x1, y0, z0},
              Position{x1, y1, z0}, Position{x1, y1, z1}},
-            {1.0F, 0.0F, 0.0F}, obstacleColor);
+            {1.0F, 0.0F, 0.0F}, cubeColor);
     addQuad({Position{x0, y0, z0}, Position{x0, y0, z1},
              Position{x0, y1, z1}, Position{x0, y1, z0}},
-            {-1.0F, 0.0F, 0.0F}, obstacleColor);
+            {-1.0F, 0.0F, 0.0F}, cubeColor);
     addQuad({Position{x0, y1, z0}, Position{x0, y1, z1},
              Position{x1, y1, z1}, Position{x1, y1, z0}},
-            {0.0F, 1.0F, 0.0F}, obstacleColor);
+            {0.0F, 1.0F, 0.0F}, cubeColor);
+
+    constexpr uint32_t coneSegments = 32;
+    constexpr float twoPi = 6.28318530718F;
+    const Position coneApex{kConeCenterX, kConeBaseY + kConeHeight,
+                             kConeCenterZ};
+    const float slope = kConeRadius / kConeHeight;
+    for (uint32_t segment = 0; segment < coneSegments; ++segment) {
+      const float angle0 =
+          twoPi * static_cast<float>(segment) /
+          static_cast<float>(coneSegments);
+      const float angle1 =
+          twoPi * static_cast<float>(segment + 1U) /
+          static_cast<float>(coneSegments);
+      const float middleAngle = (angle0 + angle1) * 0.5F;
+      const Position base0{
+          kConeCenterX + kConeRadius * std::cos(angle0), kConeBaseY,
+          kConeCenterZ + kConeRadius * std::sin(angle0)};
+      const Position base1{
+          kConeCenterX + kConeRadius * std::cos(angle1), kConeBaseY,
+          kConeCenterZ + kConeRadius * std::sin(angle1)};
+      const Position normal0{std::cos(angle0), slope, std::sin(angle0)};
+      const Position normal1{std::cos(angle1), slope, std::sin(angle1)};
+      const Position normalApex{
+          std::cos(middleAngle), slope, std::sin(middleAngle)};
+      addTriangle(base0, coneApex, base1, normal0, normalApex, normal1,
+                  coneColor);
+    }
 
     environmentVertexCount_ = static_cast<uint32_t>(vertices.size());
     createMappedBuffer(
@@ -906,7 +1003,7 @@ private:
   }
 
   void createSimulationPipelines() {
-    std::array<VkDescriptorSetLayoutBinding, 12> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 14> bindings{};
     for (uint32_t i = 0; i < bindings.size(); ++i) {
       bindings[i].binding = i;
       bindings[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -934,7 +1031,7 @@ private:
     computePipelineLayout_ = pipelineLayout_;
 
     std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 22},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 26},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 2;
@@ -958,19 +1055,21 @@ private:
         {surfaceDensityBuffer_,0,surfaceCellCount_*sizeof(float)},
         {smoothedSurfaceDensityBuffer_,0,surfaceCellCount_*sizeof(float)},
         {surfaceMeshBuffer_,0,surfaceVertexCapacity_*sizeof(SurfaceVertex)},
-        {surfaceDrawCommandBuffer_,0,sizeof(VkDrawIndirectCommand)}};
+        {surfaceDrawCommandBuffer_,0,sizeof(VkDrawIndirectCommand)},
+        {preForceGridBuffer_,0,gridCellCount_*16},
+        {gridWeightBuffer_,0,gridCellCount_*16}};
     const VkDescriptorBufferInfo alternate[] = {
         base[0],base[1],base[2],base[4],base[3],base[5],base[6],base[7],
-        base[8],base[9],base[10],base[11]};
+        base[8],base[9],base[10],base[11],base[12],base[13]};
     for (uint32_t setIndex=0; setIndex<2; ++setIndex) {
-      VkWriteDescriptorSet writes[12]{};
-      for (uint32_t i=0;i<12;++i) {
+      VkWriteDescriptorSet writes[14]{};
+      for (uint32_t i=0;i<14;++i) {
         writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; writes[i].dstSet=sets[setIndex];
         writes[i].dstBinding=i; writes[i].descriptorCount=1;
         writes[i].descriptorType=i==2?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo=setIndex?&alternate[i]:&base[i];
       }
-      vkUpdateDescriptorSets(device_,12,writes,0,nullptr);
+      vkUpdateDescriptorSets(device_,14,writes,0,nullptr);
     }
     const char *names[] = {"grid_clear.comp","p2g.comp","grid_normalize.comp",
       "divergence.comp","pressure_clear.comp","pressure_jacobi.comp",
@@ -1304,6 +1403,10 @@ private:
     if (device_ && mappedParticles_) vkUnmapMemory(device_, particleMemory_);
     if (device_ && mappedParameters_) vkUnmapMemory(device_, parameterMemory_);
     if (device_ && mappedGrid_) vkUnmapMemory(device_, gridMemory_);
+    if (device_ && mappedPreForceGrid_)
+      vkUnmapMemory(device_, preForceGridMemory_);
+    if (device_ && mappedGridWeights_)
+      vkUnmapMemory(device_, gridWeightMemory_);
     if (device_ && mappedCounts_) vkUnmapMemory(device_, countMemory_);
     if (device_ && mappedCellTypes_) vkUnmapMemory(device_, cellTypeMemory_);
     if (device_ && mappedPressureA_) vkUnmapMemory(device_, pressureAMemory_);
@@ -1314,6 +1417,10 @@ private:
     if (device_ && particleBuffer_) vkDestroyBuffer(device_, particleBuffer_, nullptr);
     if (device_ && parameterBuffer_) vkDestroyBuffer(device_, parameterBuffer_, nullptr);
     if (device_ && gridBuffer_) vkDestroyBuffer(device_, gridBuffer_, nullptr);
+    if (device_ && preForceGridBuffer_)
+      vkDestroyBuffer(device_, preForceGridBuffer_, nullptr);
+    if (device_ && gridWeightBuffer_)
+      vkDestroyBuffer(device_, gridWeightBuffer_, nullptr);
     if (device_ && countBuffer_) vkDestroyBuffer(device_, countBuffer_, nullptr);
     if (device_ && cellTypeBuffer_) vkDestroyBuffer(device_, cellTypeBuffer_, nullptr);
     if (device_ && pressureABuffer_) vkDestroyBuffer(device_, pressureABuffer_, nullptr);
@@ -1322,6 +1429,10 @@ private:
     if (device_ && particleMemory_) vkFreeMemory(device_, particleMemory_, nullptr);
     if (device_ && parameterMemory_) vkFreeMemory(device_, parameterMemory_, nullptr);
     if (device_ && gridMemory_) vkFreeMemory(device_, gridMemory_, nullptr);
+    if (device_ && preForceGridMemory_)
+      vkFreeMemory(device_, preForceGridMemory_, nullptr);
+    if (device_ && gridWeightMemory_)
+      vkFreeMemory(device_, gridWeightMemory_, nullptr);
     if (device_ && countMemory_) vkFreeMemory(device_, countMemory_, nullptr);
     if (device_ && cellTypeMemory_) vkFreeMemory(device_, cellTypeMemory_, nullptr);
     if (device_ && pressureAMemory_) vkFreeMemory(device_, pressureAMemory_, nullptr);
@@ -1400,9 +1511,15 @@ private:
   VkDeviceMemory parameterMemory_ = VK_NULL_HANDLE;
   void *mappedParameters_ = nullptr;
   VkBuffer gridBuffer_=VK_NULL_HANDLE, countBuffer_=VK_NULL_HANDLE, cellTypeBuffer_=VK_NULL_HANDLE;
+  VkBuffer preForceGridBuffer_ = VK_NULL_HANDLE;
+  VkBuffer gridWeightBuffer_ = VK_NULL_HANDLE;
   VkBuffer pressureABuffer_=VK_NULL_HANDLE, pressureBBuffer_=VK_NULL_HANDLE, divergenceBuffer_=VK_NULL_HANDLE;
   VkDeviceMemory gridMemory_=VK_NULL_HANDLE, countMemory_=VK_NULL_HANDLE, cellTypeMemory_=VK_NULL_HANDLE;
+  VkDeviceMemory preForceGridMemory_ = VK_NULL_HANDLE;
+  VkDeviceMemory gridWeightMemory_ = VK_NULL_HANDLE;
   VkDeviceMemory pressureAMemory_=VK_NULL_HANDLE, pressureBMemory_=VK_NULL_HANDLE, divergenceMemory_=VK_NULL_HANDLE;
+  void *mappedPreForceGrid_ = nullptr;
+  void *mappedGridWeights_ = nullptr;
   VkBuffer surfaceDensityBuffer_ = VK_NULL_HANDLE;
   VkBuffer smoothedSurfaceDensityBuffer_ = VK_NULL_HANDLE;
   VkBuffer surfaceMeshBuffer_ = VK_NULL_HANDLE;
@@ -1500,14 +1617,18 @@ int main(int argc, char **argv) {
                 << '\n';
       return 1;
     }
-    benchmarkCsv << "# scene=3d-dam-break-with-obstacle,domain=1x1x1,"
+    benchmarkCsv << "# scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,"
                     "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
-                    "obstacle=0.54:0.68,0:0.32,0.34:0.66,"
+                    "cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,"
+                    "cone_obstacle=center_xz:0.20:0.80,radius:0.12,"
+                    "base_y:0,height:0.32,"
                     "grid=24x24x24,pressure_iterations=40,"
                     "particle_count="
                  << count << ",steps=" << benchmarkSteps << '\n'
                  << "# target_cfl=" << targetCfl
-                 << ",analytic_initial_volume=" << 0.30 * 0.56 * 0.76
+                 << ",analytic_initial_volume="
+                 << 0.30 * 0.56 * 0.76 -
+                        3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
                  << ",volume_metric=occupied-cell-density-estimate,"
                     "bandwidth=estimated-model\n";
     benchmarkCsv << std::setprecision(9);
@@ -1659,8 +1780,14 @@ int main(int argc, char **argv) {
         }
 
         if (metrics.maxSpeed > 0.0F) {
-          benchmarkDt = std::clamp(targetCfl / (24.0F * metrics.maxSpeed),
-                                   0.0001F, 0.1F);
+          const float targetCellDisplacement = targetCfl / 24.0F;
+          const float acceleration = std::abs(kGravity);
+          const float predictedDt =
+              2.0F * targetCellDisplacement /
+              (metrics.maxSpeed +
+               std::sqrt(metrics.maxSpeed * metrics.maxSpeed +
+                         4.0F * acceleration * targetCellDisplacement));
+          benchmarkDt = std::clamp(predictedDt, 0.0001F, 0.1F);
         }
         if (benchmarkStep >= benchmarkSteps) {
           benchmarkCsv.flush();
@@ -1673,6 +1800,15 @@ int main(int argc, char **argv) {
                     << "Maximum measured CFL: " << maxObservedCfl << '\n'
                     << "Steps with nonzero particle speed: " << movingSteps
                     << '/' << benchmarkSteps << '\n'
+                    << "Particle bounds: x=[" << metrics.minPosition[0]
+                    << ", " << metrics.maxPosition[0] << "], y=["
+                    << metrics.minPosition[1] << ", "
+                    << metrics.maxPosition[1] << "], z=["
+                    << metrics.minPosition[2] << ", "
+                    << metrics.maxPosition[2] << "]\n"
+                    << "Particle mean: x=" << metrics.meanPosition[0]
+                    << ", y=" << metrics.meanPosition[1]
+                    << ", z=" << metrics.meanPosition[2] << '\n'
                     << "Maximum occupied-cell volume error estimate: "
                     << maxVolumeErrorPercent << "%\n"
                     << "Mean GPU frame time: "

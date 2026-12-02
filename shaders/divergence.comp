@@ -33,11 +33,22 @@ bool inBounds(ivec3 cell) {
            )));
 }
 
-float componentVelocity(ivec3 cell, int axis) {
-    if (!inBounds(cell)) return 0.0;
+ivec3 axisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
 
+float componentVelocity(ivec3 cell, int axis) {
+    ivec3 neighbor = cell + axisOffset(axis);
+    if (!inBounds(cell) || !inBounds(neighbor)) return 0.0;
     int index = flatten(cell);
-    if (cell_type[index] != 1u) return 0.0;
+    uint current_type = cell_type[index];
+    uint neighbor_type = cell_type[flatten(neighbor)];
+    if (current_type == 2u || neighbor_type == 2u ||
+        (current_type == 0u && neighbor_type == 0u)) {
+        return 0.0;
+    }
     return grid_velocities[index][axis];
 }
 
@@ -63,10 +74,10 @@ void main() {
     float inverse_h = 1.0 / params.grid_spacing;
 
     divergence[index] =
-        (grid_velocities[index].x -
+        (componentVelocity(cell, 0) -
          componentVelocity(cell - x_offset, 0) +
-         grid_velocities[index].y -
+         componentVelocity(cell, 1) -
          componentVelocity(cell - y_offset, 1) +
-         grid_velocities[index].z -
+         componentVelocity(cell, 2) -
          componentVelocity(cell - z_offset, 2)) * inverse_h;
 }
