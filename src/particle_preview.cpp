@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -498,6 +499,9 @@ public:
     std::array<float, 3> maxPosition{};
     std::array<double, 3> meanPosition{};
     double estimatedFluidVolume = 0.0;
+    double preProjectionDivergenceRms = 0.0;
+    double postProjectionDivergenceRms = 0.0;
+    double divergenceReductionPercent = 0.0;
     double gpuFrameTimeMs = 0.0;
     std::array<double, kGpuPassTimingCount> gpuPassTimesMs{};
   };
@@ -553,6 +557,8 @@ public:
     const auto *particles = static_cast<const Particle *>(mappedParticles_);
     const auto *gridCounts = static_cast<const uint32_t *>(mappedCounts_);
     const auto *cellTypes = static_cast<const uint32_t *>(mappedCellTypes_);
+    const auto *gridVelocities = static_cast<const float *>(mappedGrid_);
+    const auto *divergence = static_cast<const float *>(mappedDivergence_);
     constexpr double initialDamVolume = 0.30 * 0.56 * 0.76;
     const double cellVolume =
         std::pow(static_cast<double>(gridSpacing_), 3.0);
@@ -562,6 +568,9 @@ public:
     metrics.minPosition.fill(std::numeric_limits<float>::infinity());
     metrics.maxPosition.fill(-std::numeric_limits<float>::infinity());
     std::array<double, 3> positionSum{};
+    double preProjectionDivergenceSquaredSum = 0.0;
+    double postProjectionDivergenceSquaredSum = 0.0;
+    uint32_t fluidCellCount = 0;
     metrics.gpuFrameTimeMs = timings.frameTimeMs;
     metrics.gpuPassTimesMs = timings.passTimesMs;
     for (size_t index = 0; index < particleCount_; ++index) {
@@ -591,6 +600,88 @@ public:
     for (size_t axis = 0; axis < 3; ++axis) {
       metrics.meanPosition[axis] =
           positionSum[axis] / static_cast<double>(particleCount_);
+    }
+
+    const uint32_t resolution = gridResolution_;
+    const auto inBounds = [resolution](int x, int y, int z) {
+      return x >= 0 && y >= 0 && z >= 0 &&
+             x < static_cast<int>(resolution) &&
+             y < static_cast<int>(resolution) &&
+             z < static_cast<int>(resolution);
+    };
+    const auto flatten = [resolution](int x, int y, int z) {
+      return static_cast<uint32_t>(x) +
+             static_cast<uint32_t>(y) * resolution +
+             static_cast<uint32_t>(z) * resolution * resolution;
+    };
+    const auto componentVelocity =
+        [&](int x, int y, int z, int axis) -> double {
+      int neighborX = x;
+      int neighborY = y;
+      int neighborZ = z;
+      if (axis == 0) ++neighborX;
+      if (axis == 1) ++neighborY;
+      if (axis == 2) ++neighborZ;
+      if (!inBounds(x, y, z) ||
+          !inBounds(neighborX, neighborY, neighborZ)) {
+        return 0.0;
+      }
+      const uint32_t cellIndex = flatten(x, y, z);
+      const uint32_t neighborIndex =
+          flatten(neighborX, neighborY, neighborZ);
+      const uint32_t cellType = cellTypes[cellIndex];
+      const uint32_t neighborType = cellTypes[neighborIndex];
+      if (cellType == 2U || neighborType == 2U ||
+          (cellType == 0U && neighborType == 0U)) {
+        return 0.0;
+      }
+      return gridVelocities[cellIndex * 4U +
+                            static_cast<uint32_t>(axis)];
+    };
+    const double inverseGridSpacing = 1.0 / gridSpacing_;
+    for (uint32_t index = 0; index < gridCellCount_; ++index) {
+      if (cellTypes[index] != 1U) continue;
+      const uint32_t x = index % resolution;
+      const uint32_t y = (index / resolution) % resolution;
+      const uint32_t z = index / (resolution * resolution);
+      const double before = divergence[index];
+      const double after =
+          (componentVelocity(static_cast<int>(x), static_cast<int>(y),
+                             static_cast<int>(z), 0) -
+           componentVelocity(static_cast<int>(x) - 1, static_cast<int>(y),
+                             static_cast<int>(z), 0) +
+           componentVelocity(static_cast<int>(x), static_cast<int>(y),
+                             static_cast<int>(z), 1) -
+           componentVelocity(static_cast<int>(x), static_cast<int>(y) - 1,
+                             static_cast<int>(z), 1) +
+           componentVelocity(static_cast<int>(x), static_cast<int>(y),
+                             static_cast<int>(z), 2) -
+           componentVelocity(static_cast<int>(x), static_cast<int>(y),
+                             static_cast<int>(z) - 1, 2)) *
+          inverseGridSpacing;
+      if (!std::isfinite(before) || !std::isfinite(after)) {
+        throw std::runtime_error(
+            "Dam-break benchmark produced non-finite grid divergence.");
+      }
+      preProjectionDivergenceSquaredSum += before * before;
+      postProjectionDivergenceSquaredSum += after * after;
+      ++fluidCellCount;
+    }
+    if (fluidCellCount > 0U) {
+      const double inverseFluidCellCount =
+          1.0 / static_cast<double>(fluidCellCount);
+      metrics.preProjectionDivergenceRms =
+          std::sqrt(preProjectionDivergenceSquaredSum *
+                    inverseFluidCellCount);
+      metrics.postProjectionDivergenceRms =
+          std::sqrt(postProjectionDivergenceSquaredSum *
+                    inverseFluidCellCount);
+      if (metrics.preProjectionDivergenceRms >
+          std::numeric_limits<double>::epsilon()) {
+        metrics.divergenceReductionPercent =
+            100.0 * (1.0 - metrics.postProjectionDivergenceRms /
+                              metrics.preProjectionDivergenceRms);
+      }
     }
 
     for (uint32_t index = 0; index < gridCellCount_; ++index) {
@@ -1690,6 +1781,21 @@ double percentile(std::vector<double> samples, double fraction) {
 } // namespace
 
 int main(int argc, char **argv) {
+  if (!SetProcessDpiAwarenessContext(
+          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+    const DWORD dpiError = GetLastError();
+    if (dpiError == ERROR_INVALID_PARAMETER) {
+      if (!SetProcessDPIAware() && GetLastError() != ERROR_ACCESS_DENIED) {
+        std::cerr << "Could not enable Windows DPI awareness.\n";
+        return 1;
+      }
+    } else if (dpiError != ERROR_ACCESS_DENIED) {
+      std::cerr << "Could not enable Windows DPI awareness (error "
+                << dpiError << ").\n";
+      return 1;
+    }
+  }
+
   size_t count = 50000;
   uint32_t gridResolution = 24;
   bool benchmark = false;
@@ -1824,6 +1930,7 @@ int main(int argc, char **argv) {
                    << 0.30 * 0.56 * 0.76 -
                           3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
                    << ",volume_metric=occupied-cell-density-estimate,"
+                      "divergence_metric=fluid-cell-rms-before-after-projection,"
                       "bandwidth=estimated-model\n";
     }
     benchmarkCsv << std::setprecision(9);
@@ -1884,6 +1991,9 @@ int main(int argc, char **argv) {
                    << ",grid_v0=" << initialEstimatedVolume << '\n'
                    << "step,dt,max_speed,cfl,initial_fluid_volume,"
                       "estimated_fluid_volume,volume_loss_percent,"
+                      "pre_projection_divergence_rms,"
+                      "post_projection_divergence_rms,"
+                      "divergence_reduction_percent,"
                       "estimated_memory_bandwidth_GBps,"
                       "gpu_frame_time_ms,host_wall_time_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
@@ -1916,6 +2026,9 @@ int main(int argc, char **argv) {
     float maxObservedCfl = 0.0F;
     double maxVolumeErrorPercent = 0.0;
     double totalCfl = 0.0;
+    double totalPreProjectionDivergenceRms = 0.0;
+    double totalPostProjectionDivergenceRms = 0.0;
+    double totalDivergenceReductionPercent = 0.0;
     uint32_t movingSteps = 0;
     double totalGpuFrameTimeMs = 0.0;
     double totalHostWallTimeMs = 0.0;
@@ -2044,6 +2157,9 @@ int main(int argc, char **argv) {
                      << initialEstimatedVolume << ','
                      << metrics.estimatedFluidVolume << ','
                      << volumeLossPercent << ','
+                     << metrics.preProjectionDivergenceRms << ','
+                     << metrics.postProjectionDivergenceRms << ','
+                     << metrics.divergenceReductionPercent << ','
                      << estimatedBandwidthGBps << ','
                      << metrics.gpuFrameTimeMs << ',' << hostWallTimeMs;
         for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
@@ -2058,6 +2174,12 @@ int main(int argc, char **argv) {
         }
         maxObservedCfl = std::max(maxObservedCfl, cfl);
         totalCfl += cfl;
+        totalPreProjectionDivergenceRms +=
+            metrics.preProjectionDivergenceRms;
+        totalPostProjectionDivergenceRms +=
+            metrics.postProjectionDivergenceRms;
+        totalDivergenceReductionPercent +=
+            metrics.divergenceReductionPercent;
         if (metrics.maxSpeed > 0.0F) {
           ++movingSteps;
         }
@@ -2112,6 +2234,15 @@ int main(int argc, char **argv) {
                     << ", z=" << metrics.meanPosition[2] << '\n'
                     << "Maximum occupied-cell volume error estimate: "
                     << maxVolumeErrorPercent << "%\n"
+                    << "Mean fluid-cell RMS divergence "
+                       "(before -> after projection): "
+                    << totalPreProjectionDivergenceRms / benchmarkSteps
+                    << " -> "
+                    << totalPostProjectionDivergenceRms / benchmarkSteps
+                    << '\n'
+                    << "Mean divergence reduction: "
+                    << totalDivergenceReductionPercent / benchmarkSteps
+                    << "%\n"
                     << "Mean GPU frame time: "
                     << totalGpuFrameTimeMs / benchmarkSteps << " ms\n"
                     << "Mean host wall time: "

@@ -72,15 +72,16 @@ reduce particle-scale lumps. Run the adaptive-CFL compute-only benchmark and
 write per-step measurements to CSV:
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark 50000 1800 5 results\dam_break.csv
+build\Release\cg_particle_preview.exe --benchmark 50000 1800 0.1 results\dam_break_cfl01.csv
 ```
 
 The arguments are particle count, step count, target CFL, and CSV path. This
 mode creates no window or swapchain, adapts `dt` from the previous step's
 maximum particle speed and gravity, and records measured CFL, GPU timestamp
-duration, host wall time, volume estimate, and estimated memory bandwidth. Use
-a target CFL of `0.1` for flow-quality checks; larger values are stress tests
-and can cause substantial particle clustering. The bandwidth is a traffic
+duration, host wall time, occupied-cell volume estimate, estimated memory
+bandwidth, and fluid-cell RMS divergence before and after pressure projection.
+Use a target CFL of `0.1` for flow-quality checks; larger values are stress
+tests and can cause substantial particle clustering. The bandwidth is a traffic
 model, not a hardware performance-counter measurement.
 
 Use `--benchmark-visible` instead of `--benchmark` to show the same dam-break
@@ -115,10 +116,17 @@ scanout measurement. Treat the result as a 1080p benchmark only when the
 reported resolution is exactly `1920x1080`; otherwise the display or window
 system limited the render extent.
 
+A 600-frame, 50,000-particle run at `1920x1080` measured 8.70 ms mean GPU
+frame time (9.58 ms p95) and 9.88 ms mean host frame time, or 101.2 host-loop
+FPS. This sample is below the 16.6 ms minimum frame-time target; repeat runs
+are still needed to characterize variance.
+
 The CSV estimates fluid volume by summing occupied-cell fractions from P2G
 particle counts; `V0` is measured on the unadvanced initial particle state with
 the same grid estimator, and
 `volume_loss_percent` is `abs(Vt - V0) / V0 * 100`. This grid-occupancy estimate
 is sensitive to particle clustering and is not an exact free-surface volume
-measurement. Benchmark results remain diagnostic and do not validate
-FLIP/ST-FLIP stability or accuracy.
+measurement. Divergence RMS (1/s) is measured over fluid cells before and
+after projection; it diagnoses pressure-projection effectiveness but does not
+by itself validate overall flow accuracy. Benchmark results remain diagnostic
+and do not validate FLIP/ST-FLIP stability or accuracy.

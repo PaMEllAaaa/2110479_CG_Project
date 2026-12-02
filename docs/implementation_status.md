@@ -160,6 +160,37 @@ error estimate 0.0457%; all 10 steps had moving particles. This is only a
 short regression check, not validation of long-run stability or volume
 conservation.
 
+The 50,000-particle dam-break flow was then run for 1,800 steps at target CFL
+0.1 on `24^3`. All steps had nonzero particle speed; mean/max measured CFL was
+0.0805/0.1186. Mean fluid-cell RMS divergence fell from 1.764 before
+projection to 0.108 after projection (90.9% mean per-step reduction). Mean GPU
+frame time was 29.45 ms, with P2G gather at 20.13 ms. The occupied-cell volume
+estimate reported 30.24% mean and 73.96% maximum deviation from its initial
+estimate; this large change is a warning from the coarse occupancy proxy, not
+a validated measurement of physical volume loss. The final particle mean was
+`(0.533, 0.067, 0.517)`, with the water settled near the floor.
+
+The same 1,800-step test at target CFL 5 also completed with all steps moving.
+Mean/max measured CFL was 2.939/4.971, so this run did not demonstrate CFL 5.
+Mean divergence RMS fell from 16.469 to 0.229 (98.6% mean per-step
+reduction), while the occupied-cell volume estimate showed 63.97% mean and
+68.65% maximum deviation. Mean GPU frame time was 47.54 ms, of which P2G
+gather accounted for 38.64 ms. This is a stress-test result, not evidence that
+the volume-loss or CFL success criteria are met.
+
+The Win32 preview now opts into per-monitor DPI awareness so the requested
+client extent is not silently reduced by Windows display scaling. A 600-frame
+50,000-particle run at the verified `1920x1080` extent measured 8.70 ms mean
+GPU frame time (9.58 ms p95), 9.88 ms mean host frame time, and 101.2
+host-loop FPS. This sample meets the 16.6 ms target; repeat runs are needed
+to characterize variance.
+
+Flow benchmarks now report fluid-cell RMS divergence from the GPU divergence
+pass before projection and reconstruct it from the post-projection MAC grid.
+The metric is included per step in the benchmark CSV. The existing
+occupied-cell volume change remains a coarse diagnostic, not validated volume
+conservation.
+
 For visual wetting, marching-cubes vertices within `0.08` world units of
 container walls or obstacles are blended toward the nearest collider surface,
 and their normals are made tangent to that surface where possible. This is a
@@ -181,5 +212,5 @@ The benchmark bandwidth model now accounts for up to 54 neighboring-bin
 candidate visits per particle at 36 logical bytes per visit, in addition to
 the prior per-particle estimate. It remains a logical traffic estimate, not a
 hardware-counter measurement. Density-profile error, a physically validated
-volume metric, Standard FLIP-vs-ST-FLIP comparison, sustained 1080p results,
-and long-run 500k quality benchmarks remain unmeasured.
+volume metric, Standard FLIP-vs-ST-FLIP comparison, repeatable 1080p
+performance results, and long-run 500k quality benchmarks remain unmeasured.
