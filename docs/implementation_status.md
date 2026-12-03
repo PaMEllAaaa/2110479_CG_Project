@@ -218,6 +218,22 @@ the grid boundary.
 
 ## Solver scope and remaining proposal validation
 
+## CPU ST-FLIP prototype
+
+The standalone CPU benchmark now accepts a method argument:
+`standard` or `st-flip`. The `st-flip` branch implements per-particle
+residual carryover, the paper's one-sided poly6 temporal P2G kernel,
+adaptive local-CFL jitter strength, and a P2G-derived phase field that
+provides variable coefficients to the Jacobi pressure solve and projection.
+
+This is an experimental CPU prototype, not a validated reproduction of the
+paper. It intentionally uses the existing 95% FLIP / 5% PIC transfer,
+trilinear spatial transfer, simple free-surface phase field, and Jacobi
+pressure solver. Its smoke pairing should be used only for implementation
+regression and relative diagnostics. Fair GPU-vs-GPU and Standard-FLIP-vs-
+ST-FLIP conclusions require repeated runs, identical kernels/solvers,
+physically validated volume measurements, and GPU implementation coverage.
+
 This integrated pass chain is an experimental, coarse-grid FLIP/PIC solver, not
 a validated Standard FLIP/ST-FLIP implementation. P2G and G2P use
 component-wise trilinear weights on staggered MAC velocity faces, with pressure

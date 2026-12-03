@@ -33,6 +33,25 @@ kinetic energy immediately before and after the pressure projection; a
 negative value indicates energy loss. It is not the total physical energy loss
 of the simulation.
 
+The CPU benchmark can now run either the standard branch or the prototype
+ST-FLIP branch with the same scene and solver settings:
+
+```powershell
+make.bat bench-cpu 50000 600 0.1 results\cpu_standard.csv 24 40 standard
+make.bat bench-cpu 50000 600 0.1 results\cpu_stflip.csv 24 40 st-flip
+make.bat bench-pair-cpu 50000 600 0.1 results\cpu_pair 24 40
+```
+
+`bench-pair-cpu` exports `cpu_pair-standard.csv` and
+`cpu_pair-stflip.csv` after running the same deterministic scene with the
+same grid, timestep policy, CFL target, and Jacobi setting.
+
+The ST-FLIP prototype adds per-particle residual carryover, one-sided poly6
+temporal P2G weights, adaptive jitter attenuation, and a P2G-derived phase
+field for the pressure coefficients. It is an experimental CPU implementation,
+not a paper-validated Standard FLIP/ST-FLIP comparison. Repeat both runs before
+interpreting timing or quality differences.
+
 Run CPU and GPU back-to-back with matching arguments to avoid measuring them
 under simultaneous load:
 
