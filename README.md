@@ -245,12 +245,34 @@ At 500,000 particles and grid `32^3`, a 60-frame `1920x1080` run measured
 49.73 ms mean GPU frame time (19.8 host-loop FPS), including 19.23 ms for
 gather. The 500k case remains below real-time performance.
 
-The CSV estimates fluid volume by summing occupied-cell fractions from P2G
-particle counts; `V0` is measured on the unadvanced initial particle state with
-the same grid estimator, and
-`volume_loss_percent` is `abs(Vt - V0) / V0 * 100`. This grid-occupancy estimate
-is sensitive to particle clustering and is not an exact free-surface volume
-measurement. Divergence RMS (1/s) is measured over fluid cells before and
-after projection; it diagnoses pressure-projection effectiveness but does not
-by itself validate overall flow accuracy. Benchmark results remain diagnostic
-and do not validate FLIP/ST-FLIP stability or accuracy.
+The benchmark CSV reports GPU timestamps both per pass and grouped as P2G
+(`p2g_bin` + `p2g_gather`), grid operations (`grid_clear` +
+`grid_normalize` + `divergence`), pressure solve (`pressure_clear` + `jacobi`),
+projection, G2P, and advection. The per-pass values remain available to inspect
+the individual dispatches.
+
+The existing `volume_loss_percent` estimates volume by summing occupied-cell
+fractions from P2G particle counts; `V0` is measured on the unadvanced initial
+state with the same estimator. The CSV now also reports total P2G-deposited
+particles and delta from the particle buffer, particles inside obstacles,
+uncapped grid-mass and fluid-cell volumes, saturated fluid-cell count, and
+volume discarded by the per-cell occupancy cap. These diagnostics separate
+missing particle deposits from occupancy-estimator loss, but neither the
+uncapped particle-mass estimate nor the capped occupancy estimate is an
+independent physical-volume measurement.
+
+A 100-step, 50k-particle target-CFL-5 diagnostic deposited all 50,000 particles
+with zero particle-count delta and found no particles inside obstacles. The
+uncapped mass-derived grid volume remained 0.126502, while the capped occupancy
+estimate was 0.042998 for Standard and 0.048288 for ST-FLIP. The per-cell cap
+discarded 66.01% and 61.83% of the respective uncapped fluid-cell estimates.
+This identifies why the reported occupancy-volume proxy falls in this run:
+the particles are redistributed into saturated cells and excess cell counts
+are clipped, not lost from P2G. It does not prove that the simulated flow
+preserves physical volume; a separately validated free-surface/mass metric is
+still needed.
+
+Divergence RMS (1/s) is measured over fluid cells before and after projection;
+it diagnoses pressure-projection effectiveness but does not by itself validate
+overall flow accuracy. Benchmark results remain diagnostic and do not validate
+FLIP/ST-FLIP stability or accuracy.

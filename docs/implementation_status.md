@@ -239,6 +239,38 @@ times. Repeated paired GPU runs can be launched with
 so far. These additions are a paper-inspired prototype, not a complete or
 validated paper reproduction.
 
+GPU timing is now reported both per dispatch and by aggregate groups:
+P2G (bin + gather), grid operations (clear + normalize + divergence), pressure
+solve (clear + Jacobi), projection, G2P, and advection. CSV rows retain the
+individual pass values as well as the group totals.
+
+### Volume-proxy diagnosis
+
+A 100-step paired probe at 50,000 particles and target CFL 5 found zero P2G
+particle-count delta and zero particles inside obstacles for both methods.
+The mass-derived grid volume remained `0.126502` (the analytically initialized
+volume) at the final step. However, the current occupied-cell metric capped
+each fluid cell at one rest-density cell volume:
+
+| Method | Capped estimate | Uncapped fluid estimate | Volume clipped | Saturated fluid cells |
+|---|---:|---:|---:|---:|
+| Standard FLIP | 0.042998 | 0.126502 | 66.01% | 478 |
+| ST-FLIP | 0.048288 | 0.126502 | 61.83% | 566 |
+
+This identifies the cause of the large *reported proxy loss* in this run:
+particle deposits were not lost, but dense cells exceeded the estimator's
+per-cell cap, so their excess counts did not contribute to `estimatedFluidVolume`.
+The uncapped value is derived from the fixed particle count and rest-density
+calibration, so it only verifies P2G accounting; it is not proof of physical
+volume conservation. A separately validated free-surface or mass-conservation
+metric is still required.
+
+For the same run, grouped GPU means (Standard / ST-FLIP) were: P2G
+14.924 / 13.606 ms, grid operations 1.059 / 0.897 ms, pressure solve
+0.967 / 0.857 ms, projection 0.427 / 0.373 ms, G2P 0.663 / 0.602 ms, and
+advection 2.441 / 2.229 ms. This is one short diagnostic pair, not a repeated
+performance conclusion.
+
 ### Short paired GPU probe
 
 Three alternating 100-step runs used 50,000 particles, target CFL 5, a

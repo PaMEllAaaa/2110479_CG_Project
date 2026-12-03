@@ -116,13 +116,42 @@ constexpr uint32_t kGpuTimestampQueryCount = 18;
 constexpr uint32_t kComputeTimestampQueryCount = 12;
 constexpr size_t kGpuPassTimingCount = 17;
 constexpr size_t kGpuFrameTimingIndex = 16;
+constexpr size_t kGpuPassGroupCount = 6;
 constexpr uint32_t kSustainedPreviewWarmupFrames = 120;
 constexpr float kSustainedPreviewDt = 1.0F / 60.0F;
+enum GpuPassIndex : size_t {
+  kGridClearPass = 0,
+  kP2GBinPass = 1,
+  kP2GGatherPass = 2,
+  kGridNormalizePass = 3,
+  kDivergencePass = 4,
+  kPressureClearPass = 5,
+  kJacobiPass = 6,
+  kProjectionPass = 7,
+  kG2PPass = 8,
+  kAdvectionPass = 9,
+};
 constexpr std::array<const char *, kGpuPassTimingCount> kGpuPassNames{
     "grid_clear", "p2g_bin", "p2g_gather", "grid_normalize", "divergence",
     "pressure_clear", "jacobi", "projection", "g2p", "advection",
     "surface_clear", "surface_splat", "surface_blur", "surface_extract",
     "environment_draw", "surface_draw", "total_frame"};
+constexpr std::array<const char *, kGpuPassGroupCount> kGpuPassGroupNames{
+    "p2g", "grid_operations", "pressure_solve", "projection", "g2p",
+    "advection"};
+
+std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
+    const std::array<double, kGpuPassTimingCount> &passTimes) {
+  return {
+      passTimes[kP2GBinPass] + passTimes[kP2GGatherPass],
+      passTimes[kGridClearPass] + passTimes[kGridNormalizePass] +
+          passTimes[kDivergencePass],
+      passTimes[kPressureClearPass] + passTimes[kJacobiPass],
+      passTimes[kProjectionPass],
+      passTimes[kG2PPass],
+      passTimes[kAdvectionPass],
+  };
+}
 constexpr Position3 kCubeMin{0.72F, 0.0F, 0.12F};
 constexpr Position3 kCubeMax{0.88F, 0.16F, 0.28F};
 constexpr float kConeCenterX = 0.20F;
@@ -542,18 +571,28 @@ public:
     std::array<float, 3> maxPosition{};
     std::array<double, 3> meanPosition{};
     double estimatedFluidVolume = 0.0;
+    double uncappedFluidVolume = 0.0;
+    double gridMassVolume = 0.0;
+    double occupancyClippingLossPercent = 0.0;
+    uint64_t gridDepositedParticleCount = 0;
+    int64_t gridDepositParticleDelta = 0;
+    uint64_t fluidCellParticleCount = 0;
+    uint32_t saturatedFluidCellCount = 0;
+    uint32_t particlesInsideObstacles = 0;
     double phaseFieldVolume = 0.0;
     double preProjectionDivergenceRms = 0.0;
     double postProjectionDivergenceRms = 0.0;
     double divergenceReductionPercent = 0.0;
     double gpuFrameTimeMs = 0.0;
     std::array<double, kGpuPassTimingCount> gpuPassTimesMs{};
+    std::array<double, kGpuPassGroupCount> gpuPassGroupTimesMs{};
     std::array<uint32_t, kDensitySliceCount> verticalSliceParticleCounts{};
   };
 
   struct GpuTimings {
     double frameTimeMs = 0.0;
     std::array<double, kGpuPassTimingCount> passTimesMs{};
+    std::array<double, kGpuPassGroupCount> groupTimesMs{};
   };
 
   uint32_t gridCellCount() const { return gridCellCount_; }
@@ -594,6 +633,7 @@ public:
     timings.frameTimeMs =
         elapsedMilliseconds(0, queryCount - 1U);
     timings.passTimesMs[kGpuFrameTimingIndex] = timings.frameTimeMs;
+    timings.groupTimesMs = groupGpuPassTimes(timings.passTimesMs);
     return timings;
   }
 
@@ -619,6 +659,7 @@ public:
     uint32_t fluidCellCount = 0;
     metrics.gpuFrameTimeMs = timings.frameTimeMs;
     metrics.gpuPassTimesMs = timings.passTimesMs;
+    metrics.gpuPassGroupTimesMs = timings.groupTimesMs;
     for (size_t index = 0; index < particleCount_; ++index) {
       const Particle &particle = particles[index];
       const float x = particle.position[0];
@@ -631,6 +672,9 @@ public:
           !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) {
         throw std::runtime_error(
             "Dam-break benchmark produced a non-finite particle state.");
+      }
+      if (insideSceneObstacle(x, y, z)) {
+        ++metrics.particlesInsideObstacles;
       }
       const size_t slice = std::min(
           static_cast<size_t>(std::max(y, 0.0F) *
@@ -735,18 +779,40 @@ public:
       }
     }
 
+    const double volumePerGridParticle =
+        cellVolume / restParticlesPerCell;
     for (uint32_t index = 0; index < gridCellCount_; ++index) {
+      const uint32_t cellParticleCount = gridCounts[index];
+      metrics.gridDepositedParticleCount += cellParticleCount;
+      metrics.gridMassVolume +=
+          static_cast<double>(cellParticleCount) * volumePerGridParticle;
       if ((static_cast<uint32_t>(method_) & 4U) != 0U &&
           cellTypes[index] != 2U) {
         metrics.phaseFieldVolume +=
             static_cast<double>(gridWeights[index * 4U + 3U]) * cellVolume;
       }
-      if (cellTypes[index] != 1U || gridCounts[index] == 0U) {
+      if (cellTypes[index] != 1U || cellParticleCount == 0U) {
         continue;
       }
-      const double occupancy = std::min(
-          static_cast<double>(gridCounts[index]) / restParticlesPerCell, 1.0);
-      metrics.estimatedFluidVolume += occupancy * cellVolume;
+      metrics.fluidCellParticleCount += cellParticleCount;
+      const double uncappedCellVolume =
+          static_cast<double>(cellParticleCount) * volumePerGridParticle;
+      metrics.uncappedFluidVolume += uncappedCellVolume;
+      if (uncappedCellVolume >= cellVolume) {
+        ++metrics.saturatedFluidCellCount;
+      }
+      metrics.estimatedFluidVolume +=
+          std::min(uncappedCellVolume, cellVolume);
+    }
+    metrics.gridDepositParticleDelta =
+        static_cast<int64_t>(metrics.gridDepositedParticleCount) -
+        static_cast<int64_t>(particleCount_);
+    if (metrics.uncappedFluidVolume >
+        std::numeric_limits<double>::epsilon()) {
+      metrics.occupancyClippingLossPercent =
+          100.0 * (metrics.uncappedFluidVolume -
+                   metrics.estimatedFluidVolume) /
+          metrics.uncappedFluidVolume;
     }
     return metrics;
   }
@@ -2102,6 +2168,13 @@ int main(int argc, char **argv) {
                       "initial_fluid_volume,estimated_fluid_volume,"
                       "volume_loss_percent,phase_field_volume,"
                       "phase_field_volume_loss_percent,"
+                      "grid_deposited_particle_count,"
+                      "grid_deposit_particle_delta,"
+                      "fluid_cell_particle_count,"
+                      "particles_inside_obstacles,grid_mass_volume,"
+                      "uncapped_fluid_volume,"
+                      "occupancy_clipping_loss_percent,"
+                      "saturated_fluid_cells,"
                       "pre_projection_divergence_rms,"
                       "post_projection_divergence_rms,"
                       "divergence_reduction_percent,"
@@ -2109,6 +2182,9 @@ int main(int argc, char **argv) {
                       "gpu_frame_time_ms,host_wall_time_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+      }
+      for (const char *groupName : kGpuPassGroupNames) {
+        benchmarkCsv << ',' << groupName << "_gpu_ms";
       }
       for (size_t slice = 0; slice < kDensitySliceCount; ++slice) {
         benchmarkCsv << ",slice_particles_y_" << slice;
@@ -2131,6 +2207,9 @@ int main(int argc, char **argv) {
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
       }
+      for (const char *groupName : kGpuPassGroupNames) {
+        benchmarkCsv << ',' << groupName << "_gpu_ms";
+      }
       benchmarkCsv << '\n';
       benchmarkCsv.flush();
     }
@@ -2147,6 +2226,7 @@ int main(int argc, char **argv) {
     double totalGpuFrameTimeMs = 0.0;
     double totalHostWallTimeMs = 0.0;
     std::array<std::vector<double>, kGpuPassTimingCount> gpuPassSamples;
+    std::array<std::vector<double>, kGpuPassGroupCount> gpuPassGroupSamples;
     std::vector<double> gpuFrameSamples;
     MSG message{};
     bool running = true;
@@ -2188,6 +2268,10 @@ int main(int argc, char **argv) {
         for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
           benchmarkCsv << ',' << timings.passTimesMs[pass];
           gpuPassSamples[pass].push_back(timings.passTimesMs[pass]);
+        }
+        for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+          benchmarkCsv << ',' << timings.groupTimesMs[group];
+          gpuPassGroupSamples[group].push_back(timings.groupTimesMs[group]);
         }
         benchmarkCsv << '\n';
         if (!benchmarkCsv) {
@@ -2233,6 +2317,11 @@ int main(int argc, char **argv) {
           for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
             std::cout << "  " << kGpuPassNames[pass] << ": "
                       << mean(gpuPassSamples[pass]) << '\n';
+          }
+          std::cout << "GPU pass group means (ms):\n";
+          for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+            std::cout << "  " << kGpuPassGroupNames[group] << ": "
+                      << mean(gpuPassGroupSamples[group]) << '\n';
           }
           std::cout << "CSV: " << csvPath.string() << '\n';
           running = false;
@@ -2285,6 +2374,14 @@ int main(int argc, char **argv) {
                      << volumeLossPercent << ','
                      << metrics.phaseFieldVolume << ','
                      << phaseFieldVolumeLossPercent << ','
+                     << metrics.gridDepositedParticleCount << ','
+                     << metrics.gridDepositParticleDelta << ','
+                     << metrics.fluidCellParticleCount << ','
+                     << metrics.particlesInsideObstacles << ','
+                     << metrics.gridMassVolume << ','
+                     << metrics.uncappedFluidVolume << ','
+                     << metrics.occupancyClippingLossPercent << ','
+                     << metrics.saturatedFluidCellCount << ','
                      << metrics.preProjectionDivergenceRms << ','
                      << metrics.postProjectionDivergenceRms << ','
                      << metrics.divergenceReductionPercent << ','
@@ -2293,6 +2390,11 @@ int main(int argc, char **argv) {
         for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
           benchmarkCsv << ',' << metrics.gpuPassTimesMs[pass];
           gpuPassSamples[pass].push_back(metrics.gpuPassTimesMs[pass]);
+        }
+        for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+          benchmarkCsv << ',' << metrics.gpuPassGroupTimesMs[group];
+          gpuPassGroupSamples[group].push_back(
+              metrics.gpuPassGroupTimesMs[group]);
         }
         for (const uint32_t sliceCount :
              metrics.verticalSliceParticleCounts) {
@@ -2368,6 +2470,18 @@ int main(int argc, char **argv) {
                     << ", z=" << metrics.meanPosition[2] << '\n'
                     << "Maximum occupied-cell volume error estimate: "
                     << maxVolumeErrorPercent << "%\n"
+                    << "Final P2G deposited particles / delta: "
+                    << metrics.gridDepositedParticleCount << " / "
+                    << metrics.gridDepositParticleDelta << '\n'
+                    << "Final particles inside obstacles: "
+                    << metrics.particlesInsideObstacles << '\n'
+                    << "Final grid-mass volume / uncapped fluid volume: "
+                    << metrics.gridMassVolume << " / "
+                    << metrics.uncappedFluidVolume << '\n'
+                    << "Final occupancy clipping loss: "
+                    << metrics.occupancyClippingLossPercent << "% ("
+                    << metrics.saturatedFluidCellCount
+                    << " saturated fluid cells)\n"
                     << "Mean fluid-cell RMS divergence "
                        "(before -> after projection): "
                     << totalPreProjectionDivergenceRms / benchmarkSteps
@@ -2392,6 +2506,11 @@ int main(int argc, char **argv) {
               std::cout << "  " << kGpuPassNames[pass] << ": " << passMean
                        << '\n';
             }
+          }
+          std::cout << "GPU pass group means (ms):\n";
+          for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+            std::cout << "  " << kGpuPassGroupNames[group] << ": "
+                      << mean(gpuPassGroupSamples[group]) << '\n';
           }
           std::cout << "CSV: " << csvPath.string() << '\n';
           running = false;
