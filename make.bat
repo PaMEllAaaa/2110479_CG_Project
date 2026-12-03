@@ -31,15 +31,15 @@ build\Release\cg_particle_preview.exe %2 %3
 goto exit
 
 :bench_flow
-build\Release\cg_particle_preview.exe --benchmark %2 %3 %4 "%~5" %6 %7
+build\Release\cg_particle_preview.exe --benchmark %2 %3 %4 "%~5" %6 %7 %8
 goto exit
 
 :bench_visible
-build\Release\cg_particle_preview.exe --benchmark-visible %2 %3 %4 "%~5" %6 %7
+build\Release\cg_particle_preview.exe --benchmark-visible %2 %3 %4 "%~5" %6 %7 %8
 goto exit
 
 :bench_preview
-build\Release\cg_particle_preview.exe --benchmark-preview %2 %3 "%~4" %5
+build\Release\cg_particle_preview.exe --benchmark-preview %2 %3 "%~4" %5 %6
 goto exit
 
 :bench_cpu
@@ -59,9 +59,9 @@ echo Usage:
 echo   make.bat build
 echo   make.bat test
 echo   make.bat preview [particle-count] [grid-resolution]
-echo   make.bat bench-flow ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations]
-echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations]
-echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid]
+echo   make.bat bench-flow ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
+echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
+echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid] [standard^|st-flip]
 echo   make.bat bench-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
 echo   make.bat bench-pair-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv-base^> [grid] [jacobi-iterations]
 echo Grid resolution can be 24, 32, or 40.

@@ -218,6 +218,15 @@ the grid boundary.
 
 ## Solver scope and remaining proposal validation
 
+The GPU flow benchmark now accepts `standard` and `st-flip` methods. The
+`st-flip` branch stores the particle time residual in the existing particle
+buffer, applies deterministic per-particle temporal jitter during advection,
+and weights P2G contributions with the paper's one-sided temporal poly6
+kernel. It is an intermediate GPU prototype: phase-field-derived variable
+pressure coefficients, validated density/volume metrics, and local
+advection substepping are still missing. Results from this branch must not be
+described as a complete paper reproduction.
+
 ## CPU ST-FLIP prototype
 
 The standalone CPU benchmark now accepts a method argument:
@@ -252,8 +261,8 @@ a validated Standard FLIP/ST-FLIP implementation. P2G and G2P use
 component-wise trilinear weights on staggered MAC velocity faces, with pressure
 stored at cell centers. G2P blends a 95% FLIP velocity delta with a 5% PIC
 sample; pre-force face velocities are retained to calculate the delta.
-ST-FLIP temporal transfer and an integrated GPU pressure-residual measurement
-are not implemented.
+ST-FLIP phase-field pressure coefficients and an integrated GPU
+pressure-residual measurement are not implemented.
 The benchmark bandwidth model now accounts for up to 54 neighboring-bin
 candidate visits per particle at 36 logical bytes per visit, in addition to
 the prior per-particle estimate. It remains a logical traffic estimate, not a

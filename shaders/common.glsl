@@ -28,4 +28,8 @@ layout(std140, binding = 2) uniform SimParams {
     int grid_size_z;      // grid size in z-axis
     uint frame_count;     // frame counter for hashing
     uint particle_count;  // Active particle count for bounds-safe dispatches
+    float previous_dt;    // previous simulation step size
+    uint method;          // 0: standard FLIP, 1: ST-FLIP prototype
+    uint padding0;
+    uint padding1;
 } params;

@@ -7,6 +7,12 @@
 // Define the workgroup size (256 particles per workgroup)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+uint hash_value(uint value) {
+    value = ((value >> 16u) ^ value) * 0x7feb352du;
+    value = ((value >> 15u) ^ value) * 0x846ca68bu;
+    return (value >> 16u) ^ value;
+}
+
 void main() {
     // 1. Get the current particle index from the global invocation ID
     uint index = gl_GlobalInvocationID.x;
@@ -17,10 +23,24 @@ void main() {
     // 2. Fetch the particle's current position and velocity
     vec3 pos = particles[index].position;
     vec3 vel = particles[index].velocity;
+    float residual = particles[index].time_coord;
+    float actual_dt = params.dt;
+    if (params.method == 1u) {
+        float local_cfl = length(vel) * params.dt / params.grid_spacing;
+        float jitter_strength = smoothstep(0.0, 1.0, local_cfl);
+        uint random_bits = hash_value(index ^ (params.frame_count * 0x9e3779b9u));
+        float random_value = float(random_bits) / 4294967296.0;
+        float jitter = (random_value - 0.5) * jitter_strength * params.dt;
+        actual_dt = clamp(params.dt + residual + jitter,
+                          0.0, 2.0 * params.dt);
+        residual = params.dt + residual - actual_dt;
+    } else {
+        residual = 0.0;
+    }
 
     // 3. Perform advection using forward Euler integration
     // Formula: new_position = current_position + (velocity * delta_time)
-    vec3 next_pos = pos + (vel * params.dt);
+    vec3 next_pos = pos + (vel * actual_dt);
 
     // Keep particles in the non-solid interior cells of the simulation grid.
     float epsilon = 0.001;
@@ -90,4 +110,5 @@ void main() {
     // 6. Write the updated position and velocity back to the global buffer
     particles[index].position = next_pos;
     particles[index].velocity = vel;
+    particles[index].time_coord = residual;
 }

@@ -81,6 +81,20 @@ make.bat bench-flow 50000 600 0.1 results\jacobi_50.csv 24 50
 make.bat bench-flow 50000 600 0.1 results\jacobi_100.csv 24 100
 ```
 
+GPU flow and visible benchmarks accept an optional method after the Jacobi
+iteration count:
+
+```powershell
+make.bat bench-flow 50000 600 0.1 results\gpu_standard.csv 24 40 standard
+make.bat bench-flow 50000 600 0.1 results\gpu_stflip.csv 24 40 st-flip
+```
+
+`standard` is the current GPU FLIP/PIC branch. `st-flip` enables the
+paper-inspired temporal particle jitter and one-sided temporal P2G weighting.
+It is a GPU prototype, not a complete ST-FLIP reproduction: its pressure
+projection still uses the existing constant-coefficient model, and GPU results
+must not be presented as validating the paper's phase-field coupling.
+
 The CSV records the iteration count in its metadata and reports Jacobi GPU
 time and pre/post-projection divergence per step.
 

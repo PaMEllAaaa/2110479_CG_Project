@@ -57,6 +57,7 @@ struct Particle {
   std::array<float, 4> position;
   std::array<float, 4> velocity;
 };
+static_assert(sizeof(Particle) == 32);
 struct SurfaceVertex {
   std::array<float, 4> position;
   std::array<float, 4> normal;
@@ -74,7 +75,21 @@ struct SimulationParameters {
   float dt, gravity, gridSpacing;
   int32_t gridX, gridY, gridZ;
   uint32_t frameCount, particleCount;
+  float previousDt;
+  uint32_t method, padding0, padding1;
 };
+static_assert(sizeof(SimulationParameters) == 48);
+
+enum class SimulationMethod : uint32_t {
+  Standard = 0,
+  StFlip = 1,
+};
+
+const char *simulationMethodName(SimulationMethod method) {
+  return method == SimulationMethod::StFlip
+             ? "st-flip-temporal-prototype"
+             : "standard-flip-pic-baseline";
+}
 
 using Position3 = std::array<float, 3>;
 constexpr float kGravity = 9.8F;
@@ -124,7 +139,8 @@ public:
   void initialize(HWND window, size_t particleCount, uint32_t gridResolution,
                   uint32_t pressureIterations, bool damBreakBenchmark,
                   bool renderEnabled, bool collectParticleMetrics,
-                  bool enableProfiling, bool enableValidation) {
+                  bool enableProfiling, bool enableValidation,
+                  SimulationMethod method) {
     window_ = window;
     particleCount_ = particleCount;
     gridResolution_ = gridResolution;
@@ -135,6 +151,8 @@ public:
     collectParticleMetrics_ = collectParticleMetrics;
     profilingEnabled_ = enableProfiling;
     validationEnabled_ = enableValidation;
+    method_ = method;
+    previousDt_ = 0.01F;
     createInstanceAndSurface();
     selectDevice();
     createDevice();
@@ -157,8 +175,10 @@ public:
   void draw(float dt) {
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     auto &sim = *static_cast<SimulationParameters *>(mappedParameters_);
+    sim.previousDt = previousDt_;
     sim.dt = damBreakBenchmark_ ? dt : std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F);
     sim.frameCount++;
+    if (sim.dt > 0.0F) previousDt_ = sim.dt;
     uint32_t imageIndex = 0;
     if (renderEnabled_) {
       VkResult acquired = vkAcquireNextImageKHR(
@@ -1048,7 +1068,9 @@ private:
     *static_cast<SimulationParameters *>(mappedParameters_) =
         {1.0F / 144.0F, kGravity, 1.0F / resolution,
          static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
-         static_cast<int32_t>(resolution), 0U, static_cast<uint32_t>(particleCount_)};
+         static_cast<int32_t>(resolution), 0U,
+         static_cast<uint32_t>(particleCount_), previousDt_,
+         static_cast<uint32_t>(method_), 0U, 0U};
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gridBuffer_, gridMemory_, &mappedGrid_);
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        preForceGridBuffer_, preForceGridMemory_,
@@ -1681,6 +1703,8 @@ private:
   bool collectParticleMetrics_ = false;
   bool profilingEnabled_ = false;
   bool validationEnabled_ = true;
+  SimulationMethod method_ = SimulationMethod::Standard;
+  float previousDt_ = 0.01F;
   uint32_t gridCellCount_ = 0;
   uint32_t surfaceCellCount_ = 0;
   uint32_t surfaceCubeCount_ = 0;
@@ -1800,6 +1824,7 @@ int main(int argc, char **argv) {
   size_t count = 50000;
   uint32_t gridResolution = 24;
   uint32_t pressureIterations = 40;
+  SimulationMethod simulationMethod = SimulationMethod::Standard;
   bool benchmark = false;
   uint32_t benchmarkSteps = 0;
   float targetCfl = 0.0F;
@@ -1821,28 +1846,36 @@ int main(int argc, char **argv) {
     }
     return static_cast<uint32_t>(parsed);
   };
+  const auto parseSimulationMethod = [](const char *argument) {
+    const std::string parsed(argument);
+    if (parsed == "standard") return SimulationMethod::Standard;
+    if (parsed == "st-flip") return SimulationMethod::StFlip;
+    throw std::invalid_argument("unsupported simulation method");
+  };
   if (argc > 1 && std::string(argv[1]) == "--help") {
     std::cout << "Usage:\n"
                  "  cg_particle_preview [particle-count] "
                  "[grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
                  "<target-cfl> <output.csv> [grid-resolution: 24|32|40] "
-                 "[jacobi-iterations]\n"
+                 "[jacobi-iterations] [method: standard|st-flip]\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
                  "<steps> <target-cfl> <output.csv> "
-                 "[grid-resolution: 24|32|40] [jacobi-iterations]\n"
+                 "[grid-resolution: 24|32|40] [jacobi-iterations] "
+                 "[method: standard|st-flip]\n"
                  "  cg_particle_preview --benchmark-preview <particle-count> "
-                 "<frames> <output.csv> [grid-resolution: 24|32|40]\n";
+                 "<frames> <output.csv> [grid-resolution: 24|32|40] "
+                 "[method: standard|st-flip]\n";
     return 0;
   }
   const std::string mode = argc > 1 ? argv[1] : "";
   const bool benchmarkVisible = mode == "--benchmark-visible";
   const bool sustainedPreviewBenchmark = mode == "--benchmark-preview";
   if (sustainedPreviewBenchmark) {
-    if (argc != 5 && argc != 6) {
+    if (argc < 5 || argc > 7) {
       std::cerr << "Usage: cg_particle_preview --benchmark-preview "
                    "<particle-count> <frames> <output.csv> "
-                   "[grid-resolution: 24|32|40]\n";
+                   "[grid-resolution: 24|32|40] [method: standard|st-flip]\n";
       return 2;
     }
     try {
@@ -1853,7 +1886,8 @@ int main(int argc, char **argv) {
       }
       benchmarkSteps = static_cast<uint32_t>(parsedFrames);
       csvPath = argv[4];
-      if (argc == 6) gridResolution = parseGridResolution(argv[5]);
+      if (argc >= 6) gridResolution = parseGridResolution(argv[5]);
+      if (argc == 7) simulationMethod = parseSimulationMethod(argv[6]);
     } catch (const std::exception &) {
       std::cerr << "Invalid preview benchmark arguments.\n";
       return 2;
@@ -1864,10 +1898,11 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (mode == "--benchmark" || benchmarkVisible) {
-    if (argc < 6 || argc > 8) {
+    if (argc < 6 || argc > 9) {
       std::cerr << "Usage: cg_particle_preview " << mode
                 << " <particle-count> <steps> <target-cfl> <output.csv> "
-                   "[grid-resolution: 24|32|40] [jacobi-iterations]\n";
+                   "[grid-resolution: 24|32|40] [jacobi-iterations] "
+                   "[method: standard|st-flip]\n";
       return 2;
     }
     try {
@@ -1880,9 +1915,10 @@ int main(int argc, char **argv) {
       targetCfl = std::stof(argv[4]);
       csvPath = argv[5];
       if (argc >= 7) gridResolution = parseGridResolution(argv[6]);
-      if (argc == 8) {
+      if (argc >= 8) {
         pressureIterations = parsePressureIterations(argv[7]);
       }
+      if (argc == 9) simulationMethod = parseSimulationMethod(argv[8]);
     } catch (const std::exception &) {
       std::cerr << "Invalid benchmark arguments.\n";
       return 2;
@@ -1926,6 +1962,7 @@ int main(int argc, char **argv) {
     if (sustainedPreviewBenchmark) {
       benchmarkCsv << "# mode=sustained-preview,particle_count=" << count
                    << ",frames=" << benchmarkSteps
+                   << ",method=" << simulationMethodName(simulationMethod)
                    << ",grid=" << gridResolution << 'x' << gridResolution
                    << 'x' << gridResolution
                    << ",warmup_frames=" << kSustainedPreviewWarmupFrames
@@ -1941,7 +1978,9 @@ int main(int argc, char **argv) {
                    << gridResolution
                    << ",pressure_iterations=" << pressureIterations
                    << ",particle_count="
-                   << count << ",steps=" << benchmarkSteps << '\n'
+                   << count << ",steps=" << benchmarkSteps
+                   << ",method=" << simulationMethodName(simulationMethod)
+                   << '\n'
                    << "# target_cfl=" << targetCfl
                    << ",analytic_initial_volume="
                    << 0.30 * 0.56 * 0.76 -
@@ -1994,7 +2033,7 @@ int main(int argc, char **argv) {
     renderer.initialize(window, count, gridResolution, pressureIterations,
                         benchmark, renderEnabled,
                         benchmark && !sustainedPreviewBenchmark, benchmark,
-                        !sustainedPreviewBenchmark);
+                        !sustainedPreviewBenchmark, simulationMethod);
     double initialEstimatedVolume = 0.0;
     float benchmarkDt = 0.01F;
     if (benchmark && !sustainedPreviewBenchmark) {
@@ -2006,6 +2045,7 @@ int main(int argc, char **argv) {
             "Initial voxelized fluid volume estimate is zero.");
       }
       benchmarkCsv << "# device=" << renderer.deviceName()
+                   << ",method=" << simulationMethodName(simulationMethod)
                    << ",grid_v0=" << initialEstimatedVolume << '\n'
                    << "step,dt,max_speed,cfl,initial_fluid_volume,"
                       "estimated_fluid_volume,volume_loss_percent,"
@@ -2111,6 +2151,8 @@ int main(int argc, char **argv) {
               totalHostWallTimeMs / benchmarkSteps;
           std::cout << "Sustained preview benchmark complete\n"
                     << "Particles: " << count << '\n'
+                    << "Method: " << simulationMethodName(simulationMethod)
+                    << '\n'
                     << "Grid: " << gridResolution << 'x' << gridResolution
                     << 'x' << gridResolution << '\n'
                     << "Resolution: " << extent.width << 'x' << extent.height
@@ -2234,6 +2276,8 @@ int main(int argc, char **argv) {
           benchmarkCsv.flush();
           std::cout << "Dam-break benchmark complete\n"
                     << "Particles: " << count << '\n'
+                    << "Method: " << simulationMethodName(simulationMethod)
+                    << '\n'
                     << "Steps: " << benchmarkSteps << '\n'
                     << "Target CFL: " << targetCfl << '\n'
                     << "Mean measured CFL: "
