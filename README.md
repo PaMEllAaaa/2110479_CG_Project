@@ -131,7 +131,7 @@ is device time; host wall time includes synchronization and metric readback.
 A first 600-step sweep on the RTX 4060 Laptop GPU produced:
 
 | Jacobi iterations | Jacobi pass (ms) | Total GPU step (ms) | Post-projection divergence RMS | Mean occupied-volume error |
-|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: |
 | 20 | 0.767 | 17.986 | 0.3078 | 10.15% |
 | 50 | 1.939 | 18.312 | 0.0992 | 3.88% |
 | 100 | 3.788 | 19.541 | 0.0319 | 2.42% |

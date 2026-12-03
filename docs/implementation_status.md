@@ -123,7 +123,7 @@ The preview now accepts an optional final grid resolution of 24, 32, or 40.
 A same-session 60-frame sweep at 500k measured:
 
 | Grid | Mean GPU frame | P2G | Host-loop throughput |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | `24^3` | 204.48 ms | 183.26 ms | 4.87 FPS |
 | `32^3` | 166.76 ms | 145.31 ms | 5.97 FPS |
 | `40^3` | 203.64 ms | 182.10 ms | 4.90 FPS |
@@ -144,7 +144,7 @@ this fusion, the 500,000-particle, 60-frame preview on the `1540x941`
 swapchain measured:
 
 | Grid | Bin pass | Gather pass | Mean GPU frame | Host-loop throughput |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | `24^3` | 4.95 ms | 58.43 ms | 79.96 ms | 12.41 FPS |
 | `32^3` | 1.75 ms | 28.00 ms | 45.03 ms | 21.89 FPS |
 | `40^3` | 4.57 ms | 23.58 ms | 45.82 ms | 21.46 FPS |
@@ -257,7 +257,7 @@ volume) at the final step. However, the current occupied-cell metric capped
 each fluid cell at one rest-density cell volume:
 
 | Method | Capped estimate | Uncapped fluid estimate | Volume clipped | Saturated fluid cells |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | Standard FLIP | 0.042998 | 0.126502 | 66.01% | 478 |
 | ST-FLIP | 0.048288 | 0.126502 | 61.83% | 566 |
 
@@ -282,7 +282,7 @@ Three alternating 100-step runs used 50,000 particles, target CFL 5, a
 short stress probes, not the required 1,800-step stability evaluation:
 
 | Metric | Standard mean (range) | ST-FLIP mean (range) |
-|---|---:|---:|
+| --- | ---: | ---: |
 | GPU simulation time per step | 17.09 ms (16.29-18.04) | 19.03 ms (17.26-20.24) |
 | Mean measured CFL | 3.047 | 3.185 |
 | Maximum measured CFL | 4.971 | 5.685 |
@@ -317,7 +317,7 @@ The first automated 600-step CPU paired run used 50,000 particles, target CFL
 0.1, grid `24^3`, and 40 Jacobi iterations:
 
 | Method | Mean step | Mean/max volume error | Mean before/after divergence |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | Standard FLIP | 40.33 ms | 7.88% / 24.30% | 1.424 / 0.162 |
 | ST-FLIP prototype | 45.61 ms | 8.22% / 24.34% | 1.247 / 0.166 |
 
@@ -369,7 +369,7 @@ The GPU flow benchmark now accepts an optional Jacobi-iteration argument
 sweep on grid `24^3` measured:
 
 | Jacobi iterations | Jacobi GPU time | Total GPU step time | Mean post-projection divergence RMS | Mean occupied-volume error |
-|---:|---:|---:|---:|---:|
+| ---: | ---: | ---: | ---: | ---: |
 | 20 | 0.767 ms | 17.986 ms | 0.3078 | 10.15% |
 | 50 | 1.939 ms | 18.312 ms | 0.0992 | 3.88% |
 | 100 | 3.788 ms | 19.541 ms | 0.0319 | 2.42% |
