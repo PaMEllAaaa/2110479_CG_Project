@@ -18,6 +18,7 @@ make.bat test
 make.bat preview 500000 32
 make.bat bench-preview 500000 60 results\sustained_preview_500k_32.csv 32
 make.bat bench-cpu 50000 600 0.1 results\cpu_dam_break_50k.csv 24 40
+make.bat bench-pair-gpu 50000 600 0.1 cfl01 24 40 3
 ```
 
 Run `make.bat help` for flow and visible benchmark commands.
@@ -89,14 +90,40 @@ make.bat bench-flow 50000 600 0.1 results\gpu_standard.csv 24 40 standard
 make.bat bench-flow 50000 600 0.1 results\gpu_stflip.csv 24 40 st-flip
 ```
 
-`standard` is the current GPU FLIP/PIC branch. `st-flip` enables the
-paper-inspired temporal particle jitter and one-sided temporal P2G weighting.
-It is a GPU prototype, not a complete ST-FLIP reproduction: its pressure
-projection still uses the existing constant-coefficient model, and GPU results
-must not be presented as validating the paper's phase-field coupling.
+`standard` is the GPU FLIP/PIC baseline. `st-flip` adds deterministic temporal
+jitter, one-sided temporal weighting, normalized poly6 spatial P2G/G2P weights,
+a P2G-derived phase field used by both the Jacobi pressure solve and velocity
+projection (with a regularized face coefficient), and collision-aware particle
+advection substeps. This remains a
+paper-inspired prototype, not a complete or validated reproduction.
+
+The ST ablations `st-temporal-only`, `st-no-phase`, and `st-linear-space`
+isolate temporal weighting, phase-field pressure coupling, and the poly6
+spatial kernel, respectively. All variants keep the scene, particle seeding,
+grid, adaptive timestep policy, FLIP/PIC blend, and Jacobi iteration count
+fixed. The `standard` branch remains available as the baseline.
+
+For repeated paired GPU runs, `bench-pair-gpu` alternates the order of the two
+methods to reduce order/clock bias and writes one CSV per method per repeat:
+
+```powershell
+make.bat bench-pair-gpu 50000 600 0.1 cfl01 24 40 3
+python tools\compare_density_profiles.py results\gpu_cfl01_r1_standard.csv results\gpu_cfl01_r1_st-flip.csv
+```
+
+The analyzer linearly interpolates the reference's 16 vertical particle-slice
+counts at each candidate simulation time, then reports total-variation
+density-profile error (`0.5 * sum(abs(normalized reference - normalized
+candidate)) * 100`). It writes a per-time CSV plus mean and P95 summaries.
+Compare repeated runs and report the run-to-run spread; the density profile is
+a distribution diagnostic, not a free-surface volume metric.
 
 The CSV records the iteration count in its metadata and reports Jacobi GPU
-time and pre/post-projection divergence per step.
+time, pre/post-projection divergence, phase-field-derived volume diagnostic,
+simulation time, and 16 vertical particle-slice counts per step.
+`phase_field_volume` is calibrated from the initial particle density and is
+still a proxy, not a validated physical volume measurement. The GPU timestamp
+is device time; host wall time includes synchronization and metric readback.
 
 A first 600-step sweep on the RTX 4060 Laptop GPU produced:
 
@@ -136,11 +163,12 @@ enables Vulkan validation by default; `--no-validation` disables it explicitly.
 
 The headless executable runs the particle-advection CPU-reference check and the
 Vulkan smoke test. The interactive preview runs the current GPU pass chain and
-renders its output. Particle velocity is transferred to and from staggered
-MAC-grid faces with component-wise trilinear weights; pressure remains
-cell-centered. G2P blends a 95% FLIP velocity delta with a 5% PIC sample. This
-remains an experimental, coarse-grid solver and is not a validated Standard
-FLIP/ST-FLIP implementation. Grid clear precomputes the static wall/obstacle
+renders its output. Standard-mode particle velocity is transferred to and from
+staggered MAC-grid faces with component-wise trilinear weights; ST variants
+can select normalized poly6 weights. Pressure remains cell-centered. G2P blends
+a 95% FLIP velocity delta with a 5% PIC sample. This remains an experimental,
+coarse-grid solver and is not a validated Standard FLIP/ST-FLIP
+implementation. Grid clear precomputes the static wall/obstacle
 mask so P2G can reuse it instead of retesting obstacle geometry for each
 particle-to-face contribution.
 

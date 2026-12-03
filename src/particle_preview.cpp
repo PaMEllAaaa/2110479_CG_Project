@@ -76,23 +76,42 @@ struct SimulationParameters {
   int32_t gridX, gridY, gridZ;
   uint32_t frameCount, particleCount;
   float previousDt;
-  uint32_t method, padding0, padding1;
+  uint32_t method;
+  float phaseReferenceMass;
+  uint32_t padding0;
 };
 static_assert(sizeof(SimulationParameters) == 48);
 
 enum class SimulationMethod : uint32_t {
   Standard = 0,
-  StFlip = 1,
+  StTemporalOnly = 1,
+  StFlipNoPhase = 3,
+  StFlipLinearSpace = 5,
+  StFlip = 7,
 };
 
 const char *simulationMethodName(SimulationMethod method) {
-  return method == SimulationMethod::StFlip
-             ? "st-flip-temporal-prototype"
-             : "standard-flip-pic-baseline";
+  switch (method) {
+    case SimulationMethod::Standard:
+      return "standard-flip-pic-baseline";
+    case SimulationMethod::StTemporalOnly:
+      return "st-temporal-only";
+    case SimulationMethod::StFlipNoPhase:
+      return "st-no-phase";
+    case SimulationMethod::StFlipLinearSpace:
+      return "st-flip-linear-space";
+    case SimulationMethod::StFlip:
+      return "st-flip";
+  }
+  throw std::invalid_argument("Invalid simulation method value.");
 }
 
 using Position3 = std::array<float, 3>;
 constexpr float kGravity = 9.8F;
+constexpr double kAnalyticInitialFluidVolume =
+    0.30 * 0.56 * 0.76 -
+    3.14159265358979323846 * 0.075 * 0.075 * 0.20 / 3.0;
+constexpr size_t kDensitySliceCount = 16;
 constexpr uint32_t kGpuTimestampQueryCount = 18;
 constexpr uint32_t kComputeTimestampQueryCount = 12;
 constexpr size_t kGpuPassTimingCount = 17;
@@ -146,6 +165,9 @@ public:
     gridResolution_ = gridResolution;
     pressureIterations_ = pressureIterations;
     gridSpacing_ = 1.0F / static_cast<float>(gridResolution_);
+    phaseReferenceMass_ = static_cast<float>(
+        static_cast<double>(particleCount_) * gridSpacing_ * gridSpacing_ *
+        gridSpacing_ / kAnalyticInitialFluidVolume);
     damBreakBenchmark_ = damBreakBenchmark;
     renderEnabled_ = renderEnabled;
     collectParticleMetrics_ = collectParticleMetrics;
@@ -448,12 +470,12 @@ public:
     imageLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
     if (damBreakBenchmark_ && collectParticleMetrics_) {
-      VkBufferMemoryBarrier2 hostBarriers[3]{};
+      VkBufferMemoryBarrier2 hostBarriers[4]{};
       const VkBuffer buffers[] = {particleBuffer_, countBuffer_,
-                                  cellTypeBuffer_};
+                                  cellTypeBuffer_, gridWeightBuffer_};
       const VkDeviceSize sizes[] = {VK_WHOLE_SIZE, VK_WHOLE_SIZE,
-                                    VK_WHOLE_SIZE};
-      for (uint32_t index = 0; index < 3; ++index) {
+                                    VK_WHOLE_SIZE, VK_WHOLE_SIZE};
+      for (uint32_t index = 0; index < 4; ++index) {
         hostBarriers[index] = {
             VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
         hostBarriers[index].srcStageMask =
@@ -469,7 +491,7 @@ public:
         hostBarriers[index].size = sizes[index];
       }
       VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      hostDependency.bufferMemoryBarrierCount = 3;
+      hostDependency.bufferMemoryBarrierCount = 4;
       hostDependency.pBufferMemoryBarriers = hostBarriers;
       vkCmdPipelineBarrier2(commandBuffer_, &hostDependency);
     }
@@ -520,11 +542,13 @@ public:
     std::array<float, 3> maxPosition{};
     std::array<double, 3> meanPosition{};
     double estimatedFluidVolume = 0.0;
+    double phaseFieldVolume = 0.0;
     double preProjectionDivergenceRms = 0.0;
     double postProjectionDivergenceRms = 0.0;
     double divergenceReductionPercent = 0.0;
     double gpuFrameTimeMs = 0.0;
     std::array<double, kGpuPassTimingCount> gpuPassTimesMs{};
+    std::array<uint32_t, kDensitySliceCount> verticalSliceParticleCounts{};
   };
 
   struct GpuTimings {
@@ -579,12 +603,13 @@ public:
     const auto *gridCounts = static_cast<const uint32_t *>(mappedCounts_);
     const auto *cellTypes = static_cast<const uint32_t *>(mappedCellTypes_);
     const auto *gridVelocities = static_cast<const float *>(mappedGrid_);
+    const auto *gridWeights = static_cast<const float *>(mappedGridWeights_);
     const auto *divergence = static_cast<const float *>(mappedDivergence_);
-    constexpr double initialDamVolume = 0.30 * 0.56 * 0.76;
     const double cellVolume =
         std::pow(static_cast<double>(gridSpacing_), 3.0);
     const double restParticlesPerCell =
-        static_cast<double>(particleCount_) * cellVolume / initialDamVolume;
+        static_cast<double>(particleCount_) * cellVolume /
+        kAnalyticInitialFluidVolume;
     BenchmarkMetrics metrics;
     metrics.minPosition.fill(std::numeric_limits<float>::infinity());
     metrics.maxPosition.fill(-std::numeric_limits<float>::infinity());
@@ -607,6 +632,11 @@ public:
         throw std::runtime_error(
             "Dam-break benchmark produced a non-finite particle state.");
       }
+      const size_t slice = std::min(
+          static_cast<size_t>(std::max(y, 0.0F) *
+                              static_cast<float>(kDensitySliceCount)),
+          kDensitySliceCount - 1U);
+      ++metrics.verticalSliceParticleCounts[slice];
 
       const float speedSquared = vx * vx + vy * vy + vz * vz;
       metrics.maxSpeed = std::max(metrics.maxSpeed, std::sqrt(speedSquared));
@@ -706,6 +736,11 @@ public:
     }
 
     for (uint32_t index = 0; index < gridCellCount_; ++index) {
+      if ((static_cast<uint32_t>(method_) & 4U) != 0U &&
+          cellTypes[index] != 2U) {
+        metrics.phaseFieldVolume +=
+            static_cast<double>(gridWeights[index * 4U + 3U]) * cellVolume;
+      }
       if (cellTypes[index] != 1U || gridCounts[index] == 0U) {
         continue;
       }
@@ -1070,7 +1105,7 @@ private:
          static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
          static_cast<int32_t>(resolution), 0U,
          static_cast<uint32_t>(particleCount_), previousDt_,
-         static_cast<uint32_t>(method_), 0U, 0U};
+         static_cast<uint32_t>(method_), phaseReferenceMass_, 0U};
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gridBuffer_, gridMemory_, &mappedGrid_);
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        preForceGridBuffer_, preForceGridMemory_,
@@ -1705,6 +1740,7 @@ private:
   bool validationEnabled_ = true;
   SimulationMethod method_ = SimulationMethod::Standard;
   float previousDt_ = 0.01F;
+  float phaseReferenceMass_ = 0.0F;
   uint32_t gridCellCount_ = 0;
   uint32_t surfaceCellCount_ = 0;
   uint32_t surfaceCubeCount_ = 0;
@@ -1849,6 +1885,11 @@ int main(int argc, char **argv) {
   const auto parseSimulationMethod = [](const char *argument) {
     const std::string parsed(argument);
     if (parsed == "standard") return SimulationMethod::Standard;
+    if (parsed == "st-temporal-only")
+      return SimulationMethod::StTemporalOnly;
+    if (parsed == "st-no-phase") return SimulationMethod::StFlipNoPhase;
+    if (parsed == "st-linear-space")
+      return SimulationMethod::StFlipLinearSpace;
     if (parsed == "st-flip") return SimulationMethod::StFlip;
     throw std::invalid_argument("unsupported simulation method");
   };
@@ -1858,14 +1899,17 @@ int main(int argc, char **argv) {
                  "[grid-resolution: 24|32|40]\n"
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
                  "<target-cfl> <output.csv> [grid-resolution: 24|32|40] "
-                 "[jacobi-iterations] [method: standard|st-flip]\n"
+                 "[jacobi-iterations] [method: standard|st-flip|st-no-phase|"
+                 "st-linear-space|st-temporal-only]\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
                  "<steps> <target-cfl> <output.csv> "
                  "[grid-resolution: 24|32|40] [jacobi-iterations] "
-                 "[method: standard|st-flip]\n"
+                 "[method: standard|st-flip|st-no-phase|"
+                 "st-linear-space|st-temporal-only]\n"
                  "  cg_particle_preview --benchmark-preview <particle-count> "
                  "<frames> <output.csv> [grid-resolution: 24|32|40] "
-                 "[method: standard|st-flip]\n";
+                 "[method: standard|st-flip|st-no-phase|st-linear-space|"
+                 "st-temporal-only]\n";
     return 0;
   }
   const std::string mode = argc > 1 ? argv[1] : "";
@@ -1875,7 +1919,8 @@ int main(int argc, char **argv) {
     if (argc < 5 || argc > 7) {
       std::cerr << "Usage: cg_particle_preview --benchmark-preview "
                    "<particle-count> <frames> <output.csv> "
-                   "[grid-resolution: 24|32|40] [method: standard|st-flip]\n";
+                   "[grid-resolution: 24|32|40] [method: standard|st-flip|"
+                   "st-no-phase|st-linear-space|st-temporal-only]\n";
       return 2;
     }
     try {
@@ -1902,7 +1947,8 @@ int main(int argc, char **argv) {
       std::cerr << "Usage: cg_particle_preview " << mode
                 << " <particle-count> <steps> <target-cfl> <output.csv> "
                    "[grid-resolution: 24|32|40] [jacobi-iterations] "
-                   "[method: standard|st-flip]\n";
+                   "[method: standard|st-flip|st-no-phase|st-linear-space|"
+                   "st-temporal-only]\n";
       return 2;
     }
     try {
@@ -2035,20 +2081,27 @@ int main(int argc, char **argv) {
                         benchmark && !sustainedPreviewBenchmark, benchmark,
                         !sustainedPreviewBenchmark, simulationMethod);
     double initialEstimatedVolume = 0.0;
+    double initialPhaseFieldVolume = 0.0;
+    double benchmarkSimulatedTime = 0.0;
     float benchmarkDt = 0.01F;
     if (benchmark && !sustainedPreviewBenchmark) {
       renderer.draw(0.0F);
-      initialEstimatedVolume =
-          renderer.collectBenchmarkMetrics().estimatedFluidVolume;
+      const PointRenderer::BenchmarkMetrics initialMetrics =
+          renderer.collectBenchmarkMetrics();
+      initialEstimatedVolume = initialMetrics.estimatedFluidVolume;
+      initialPhaseFieldVolume = initialMetrics.phaseFieldVolume;
       if (initialEstimatedVolume <= 0.0) {
         throw std::runtime_error(
             "Initial voxelized fluid volume estimate is zero.");
       }
       benchmarkCsv << "# device=" << renderer.deviceName()
                    << ",method=" << simulationMethodName(simulationMethod)
-                   << ",grid_v0=" << initialEstimatedVolume << '\n'
-                   << "step,dt,max_speed,cfl,initial_fluid_volume,"
-                      "estimated_fluid_volume,volume_loss_percent,"
+                   << ",grid_v0=" << initialEstimatedVolume
+                   << ",phase_field_v0=" << initialPhaseFieldVolume << '\n'
+                   << "step,simulation_time_sec,dt,max_speed,cfl,"
+                      "initial_fluid_volume,estimated_fluid_volume,"
+                      "volume_loss_percent,phase_field_volume,"
+                      "phase_field_volume_loss_percent,"
                       "pre_projection_divergence_rms,"
                       "post_projection_divergence_rms,"
                       "divergence_reduction_percent,"
@@ -2056,6 +2109,9 @@ int main(int argc, char **argv) {
                       "gpu_frame_time_ms,host_wall_time_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+      }
+      for (size_t slice = 0; slice < kDensitySliceCount; ++slice) {
+        benchmarkCsv << ",slice_particles_y_" << slice;
       }
       benchmarkCsv << '\n';
       benchmarkCsv.flush();
@@ -2112,6 +2168,9 @@ int main(int argc, char **argv) {
                                : benchmark ? benchmarkDt : dt;
       const auto stepStart = std::chrono::steady_clock::now();
       renderer.draw(stepDt);
+      if (benchmark && !sustainedPreviewBenchmark) {
+        benchmarkSimulatedTime += stepDt;
+      }
       if (sustainedPreviewBenchmark) {
         const PointRenderer::GpuTimings timings =
             renderer.collectGpuTimings();
@@ -2190,6 +2249,12 @@ int main(int argc, char **argv) {
             100.0 * std::abs(metrics.estimatedFluidVolume -
                              initialEstimatedVolume) /
             initialEstimatedVolume;
+        const double phaseFieldVolumeLossPercent =
+            initialPhaseFieldVolume > std::numeric_limits<double>::epsilon()
+                ? 100.0 * std::abs(metrics.phaseFieldVolume -
+                                   initialPhaseFieldVolume) /
+                      initialPhaseFieldVolume
+                : std::numeric_limits<double>::quiet_NaN();
         const float cfl =
             metrics.maxSpeed * stepDt *
             static_cast<float>(renderer.gridResolution());
@@ -2212,11 +2277,14 @@ int main(int argc, char **argv) {
                      estimatedBytesPerJacobiCellIteration);
         const double estimatedBandwidthGBps =
             estimatedBytes / (metrics.gpuFrameTimeMs * 1.0e6);
-        benchmarkCsv << (benchmarkStep + 1U) << ',' << stepDt << ','
+        benchmarkCsv << (benchmarkStep + 1U) << ','
+                     << benchmarkSimulatedTime << ',' << stepDt << ','
                      << metrics.maxSpeed << ',' << cfl << ','
                      << initialEstimatedVolume << ','
                      << metrics.estimatedFluidVolume << ','
                      << volumeLossPercent << ','
+                     << metrics.phaseFieldVolume << ','
+                     << phaseFieldVolumeLossPercent << ','
                      << metrics.preProjectionDivergenceRms << ','
                      << metrics.postProjectionDivergenceRms << ','
                      << metrics.divergenceReductionPercent << ','
@@ -2225,6 +2293,10 @@ int main(int argc, char **argv) {
         for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
           benchmarkCsv << ',' << metrics.gpuPassTimesMs[pass];
           gpuPassSamples[pass].push_back(metrics.gpuPassTimesMs[pass]);
+        }
+        for (const uint32_t sliceCount :
+             metrics.verticalSliceParticleCounts) {
+          benchmarkCsv << ',' << sliceCount;
         }
         benchmarkCsv << '\n';
         benchmarkCsv.flush();

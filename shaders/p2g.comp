@@ -52,21 +52,6 @@ vec3 component_offset_float(int axis) {
     return vec3(0.5, 0.5, 1.0);
 }
 
-float interpolation_weight(vec3 fraction, ivec3 corner) {
-    return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
-           (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
-           (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
-}
-
-float temporal_weight(float residual) {
-    if (params.method == 0u || params.previous_dt <= 0.0) return 1.0;
-    float tau = -residual / params.previous_dt;
-    if (tau < -0.5 || tau > 0.5) return 0.0;
-    float r = tau - 0.5;
-    float base = max(0.0, 1.0 - r * r);
-    return (35.0 / 16.0) * base * base * base;
-}
-
 void main() {
     uint index = gl_GlobalInvocationID.x;
     uint cell_count = uint(params.grid_size_x) *
@@ -84,14 +69,18 @@ void main() {
     for (int axis = 0; axis < 3; ++axis) {
         valid_face[axis] = can_receive_weight(cell, axis);
     }
+    bool collect_phase =
+        (params.method & 4u) != 0u && cell_type[index] != 2u;
 
     vec3 velocity_sum = vec3(0.0);
     vec3 weight_sum = vec3(0.0);
+    float phase_mass_sum = 0.0;
     for (int z = -1; z <= 1; ++z) {
         for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) {
                 ivec3 bin_offset = ivec3(x, y, z);
                 bool relevant_bin =
+                    collect_phase ||
                     (valid_face[0] && bin_offset.x >= 0 &&
                      bin_offset.x <= 1) ||
                     (valid_face[1] && bin_offset.y >= 0 &&
@@ -108,6 +97,28 @@ void main() {
                     vec3 position = particles[particle_index].position;
                     vec3 scaled_position =
                         position / params.grid_spacing;
+                    float time_weight = temporal_transfer_weight(
+                        particles[particle_index].time_coord);
+                    if (collect_phase) {
+                        vec3 phase_grid_position =
+                            scaled_position - vec3(0.5);
+                        ivec3 phase_base =
+                            ivec3(floor(phase_grid_position));
+                        ivec3 phase_corner = cell - phase_base;
+                        if (all(greaterThanEqual(phase_corner, ivec3(0))) &&
+                            all(lessThanEqual(phase_corner, ivec3(1)))) {
+                            float phase_weight_sum =
+                                spatial_transfer_weight_sum(
+                                    fract(phase_grid_position));
+                            if (phase_weight_sum > 0.0) {
+                                phase_mass_sum +=
+                                    spatial_transfer_weight(
+                                        fract(phase_grid_position),
+                                        phase_corner) *
+                                    time_weight / phase_weight_sum;
+                            }
+                        }
+                    }
                     for (int axis = 0; axis < 3; ++axis) {
                         if (!valid_face[axis] ||
                             bin_offset[axis] < 0 ||
@@ -125,10 +136,8 @@ void main() {
                             float particle_weight_sum =
                                 p2g_weight_sums[particle_index][axis];
                             if (particle_weight_sum > 0.0) {
-                                float time_weight = temporal_weight(
-                                    particles[particle_index].time_coord);
                                 float weight =
-                                    interpolation_weight(
+                                    spatial_transfer_weight(
                                         fract(grid_position), corner) /
                                     particle_weight_sum * time_weight;
                                 velocity_sum[axis] +=
@@ -145,5 +154,5 @@ void main() {
     }
 
     grid_velocities[index] = velocity_sum;
-    grid_weights[index] = vec4(weight_sum, 0.0);
+    grid_weights[index] = vec4(weight_sum, phase_mass_sum);
 }

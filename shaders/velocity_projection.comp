@@ -12,6 +12,10 @@ layout(std430, binding = 6) readonly buffer CellTypeBuffer {
     uint cell_type[];
 };
 
+layout(std430, binding = 13) readonly buffer GridWeightBuffer {
+    vec4 grid_weights[];
+};
+
 uint cellCount() {
     return uint(params.grid_size_x) *
            uint(params.grid_size_y) *
@@ -71,8 +75,12 @@ void main() {
             current_type == 1u ? pressure[index] : 0.0;
         float neighbor_pressure =
             neighbor_type == 1u ? pressure[neighbor_index] : 0.0;
+        float coefficient = pressure_face_coefficient(
+            grid_weights[index].w,
+            grid_weights[neighbor_index].w);
         grid_velocities[index][axis] -=
-            params.dt * (neighbor_pressure - current_pressure) /
+            params.dt * coefficient *
+            (neighbor_pressure - current_pressure) /
             params.grid_spacing;
     }
 }

@@ -55,12 +55,6 @@ vec3 component_offset(int axis) {
     return vec3(0.5, 0.5, 1.0);
 }
 
-float interpolation_weight(vec3 fraction, ivec3 corner) {
-    return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
-           (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
-           (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
-}
-
 void main() {
     uint particle_index = gl_GlobalInvocationID.x;
     if (particle_index >= params.particle_count) return;
@@ -109,7 +103,7 @@ void main() {
                     ivec3 corner = ivec3(x, y, z);
                     if (can_receive_weight(base_cell + corner, axis)) {
                         weight_sums[axis] +=
-                            interpolation_weight(fraction, corner);
+                            spatial_transfer_weight(fraction, corner);
                     }
                 }
             }

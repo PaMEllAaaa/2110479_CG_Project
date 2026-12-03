@@ -12,6 +12,7 @@ if /I "%~1"=="bench-visible" goto bench_visible
 if /I "%~1"=="bench-preview" goto bench_preview
 if /I "%~1"=="bench-cpu" goto bench_cpu
 if /I "%~1"=="bench-pair-cpu" goto bench_pair_cpu
+if /I "%~1"=="bench-pair-gpu" goto bench_pair_gpu
 if /I "%~1"=="help" goto usage
 if "%~1"=="" goto usage
 goto usage
@@ -54,6 +55,17 @@ if errorlevel 1 goto exit
 build\Release\cg_cpu_flip_benchmark.exe %2 %3 %4 "%~5-stflip.csv" %6 %7 st-flip
 goto exit
 
+:bench_pair_gpu
+if "%~5"=="" goto usage
+set "GRID=%~6"
+set "JACOBI=%~7"
+set "REPEATS=%~8"
+if "%GRID%"=="" set "GRID=24"
+if "%JACOBI%"=="" set "JACOBI=40"
+if "%REPEATS%"=="" set "REPEATS=3"
+python tools\run_gpu_pair.py --particles %2 --steps %3 --target-cfl %4 --tag "%~5" --grid %GRID% --jacobi %JACOBI% --repeats %REPEATS%
+goto exit
+
 :usage
 echo Usage:
 echo   make.bat build
@@ -64,6 +76,7 @@ echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [gr
 echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid] [standard^|st-flip]
 echo   make.bat bench-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
 echo   make.bat bench-pair-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv-base^> [grid] [jacobi-iterations]
+echo   make.bat bench-pair-gpu ^<particles^> ^<steps^> ^<target-cfl^> ^<tag^> [grid] [jacobi-iterations] [repeats]
 echo Grid resolution can be 24, 32, or 40.
 if not defined RESULT set "RESULT=2"
 goto exit

@@ -43,12 +43,6 @@ bool isFluidFace(ivec3 cell, int axis) {
            (current_type == 1u || neighbor_type == 1u);
 }
 
-float interpolationWeight(vec3 fraction, ivec3 corner) {
-    return (corner.x == 0 ? 1.0 - fraction.x : fraction.x) *
-           (corner.y == 0 ? 1.0 - fraction.y : fraction.y) *
-           (corner.z == 0 ? 1.0 - fraction.z : fraction.z);
-}
-
 void main() {
     uint index = gl_GlobalInvocationID.x;
     if (index >= params.particle_count) return;
@@ -68,7 +62,8 @@ void main() {
                     ivec3 corner = ivec3(x, y, z);
                     ivec3 cell = base_cell + corner;
                     if (!isFluidFace(cell, axis)) continue;
-                    float weight = interpolationWeight(fraction, corner);
+                    float weight =
+                        spatial_transfer_weight(fraction, corner);
                     int grid_index = getGridIndex(cell);
                     pic_velocity[axis] +=
                         grid_velocities[grid_index][axis] * weight;

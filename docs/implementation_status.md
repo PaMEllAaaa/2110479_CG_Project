@@ -218,14 +218,48 @@ the grid boundary.
 
 ## Solver scope and remaining proposal validation
 
-The GPU flow benchmark now accepts `standard` and `st-flip` methods. The
-`st-flip` branch stores the particle time residual in the existing particle
-buffer, applies deterministic per-particle temporal jitter during advection,
-and weights P2G contributions with the paper's one-sided temporal poly6
-kernel. It is an intermediate GPU prototype: phase-field-derived variable
-pressure coefficients, validated density/volume metrics, and local
-advection substepping are still missing. Results from this branch must not be
-described as a complete paper reproduction.
+The GPU flow benchmark accepts `standard`, `st-flip`, and three ST ablations.
+The full experimental ST branch stores the particle time residual in the
+existing particle buffer, applies deterministic per-particle temporal jitter,
+uses one-sided temporal P2G weights and normalized poly6 spatial P2G/G2P weights,
+derives a phase field from normalized P2G mass, and uses the phase-derived
+face coefficient consistently in Jacobi pressure iterations and velocity
+projection. The phase-derived coefficient is regularized to `[1, 2]` to avoid
+near-zero phase values making the pressure operator ill-conditioned. Particle
+advection is split into collision-aware substeps capped at 128 per GPU
+invocation. The existing particle-occupancy mask remains the fluid/air
+classifier; the phase field changes pressure coefficients but does not
+reclassify empty cells.
+
+The phase-derived volume is a coarse diagnostic, not a validated free-surface
+volume measurement. Vertical particle-slice counts are exported in the
+benchmark CSV, and a script compares profiles at matching physical simulation
+times. Repeated paired GPU runs can be launched with
+`make.bat bench-pair-gpu`; the implementation has only had short smoke runs
+so far. These additions are a paper-inspired prototype, not a complete or
+validated paper reproduction.
+
+### Short paired GPU probe
+
+Three alternating 100-step runs used 50,000 particles, target CFL 5, a
+`24^3` grid, and 40 Jacobi iterations on the RTX 4060 Laptop GPU. These are
+short stress probes, not the required 1,800-step stability evaluation:
+
+| Metric | Standard mean (range) | ST-FLIP mean (range) |
+|---|---:|---:|
+| GPU simulation time per step | 17.09 ms (16.29-18.04) | 19.03 ms (17.26-20.24) |
+| Mean measured CFL | 3.047 | 3.185 |
+| Maximum measured CFL | 4.971 | 5.685 |
+| Mean post-projection divergence RMS | 0.343 | 0.247 |
+| Maximum occupied-cell volume-proxy error | 68.59% | 62.68% |
+
+ST-FLIP's paired vertical slice-profile error at matching simulation times
+averaged 2.17% across runs; mean per-run P95 was 5.25%. It ran about 11%
+slower per step in this probe, while improving the divergence and coarse
+occupied-cell proxy. The max-CFL and volume values do not demonstrate the
+proposal's sustained-stability or volume criteria, and the proxy is not
+physical volume conservation. GPU timestamps cover the simulation pass chain,
+not a 1080p rendered frame.
 
 ## CPU ST-FLIP prototype
 
@@ -257,18 +291,20 @@ this low-CFL run. It also has not been validated against a slice-density
 profile, a closed-container physical volume metric, or GPU hardware timing.
 
 This integrated pass chain is an experimental, coarse-grid FLIP/PIC solver, not
-a validated Standard FLIP/ST-FLIP implementation. P2G and G2P use
-component-wise trilinear weights on staggered MAC velocity faces, with pressure
-stored at cell centers. G2P blends a 95% FLIP velocity delta with a 5% PIC
-sample; pre-force face velocities are retained to calculate the delta.
-ST-FLIP phase-field pressure coefficients and an integrated GPU
-pressure-residual measurement are not implemented.
+a validated Standard FLIP/ST-FLIP implementation. The Standard method retains
+component-wise trilinear P2G/G2P weights on staggered MAC velocity faces. ST
+variants can use normalized poly6 P2G/G2P weights; G2P still blends a 95% FLIP
+velocity delta with a 5% PIC sample, and pre-force face velocities are retained
+to calculate the delta. ST-FLIP phase-field pressure coefficients are now
+implemented in the GPU prototype, but an integrated GPU pressure-residual
+metric is not.
 The benchmark bandwidth model now accounts for up to 54 neighboring-bin
 candidate visits per particle at 36 logical bytes per visit, in addition to
 the prior per-particle estimate. It remains a logical traffic estimate, not a
-hardware-counter measurement. Density-profile error, a physically validated
-volume metric, Standard FLIP-vs-ST-FLIP comparison, repeatable 1080p
-performance results, and long-run 500k quality benchmarks remain unmeasured.
+hardware-counter measurement. The profile analyzer and repeated-run harness
+are implemented, but no full repeated CFL-5/CFL-10 evaluation, physically
+validated volume measurement, repeatable 1080p method comparison, or long-run
+500k quality benchmark has been completed.
 
 The standalone multithreaded CPU dam-break baseline uses a persistent worker
 pool, the deterministic initial particle distribution, adaptive CFL, and
