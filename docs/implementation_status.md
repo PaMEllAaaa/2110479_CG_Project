@@ -234,6 +234,19 @@ regression and relative diagnostics. Fair GPU-vs-GPU and Standard-FLIP-vs-
 ST-FLIP conclusions require repeated runs, identical kernels/solvers,
 physically validated volume measurements, and GPU implementation coverage.
 
+The first automated 600-step CPU paired run used 50,000 particles, target CFL
+0.1, grid `24^3`, and 40 Jacobi iterations:
+
+| Method | Mean step | Mean/max volume error | Mean before/after divergence |
+|---|---:|---:|---:|
+| Standard FLIP | 40.33 ms | 7.88% / 24.30% | 1.424 / 0.162 |
+| ST-FLIP prototype | 45.61 ms | 8.22% / 24.34% | 1.247 / 0.166 |
+
+These are CPU diagnostic results, not proposal success evidence. The
+ST-FLIP prototype was slower and did not improve the occupied-volume proxy in
+this low-CFL run. It also has not been validated against a slice-density
+profile, a closed-container physical volume metric, or GPU hardware timing.
+
 This integrated pass chain is an experimental, coarse-grid FLIP/PIC solver, not
 a validated Standard FLIP/ST-FLIP implementation. P2G and G2P use
 component-wise trilinear weights on staggered MAC velocity faces, with pressure
