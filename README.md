@@ -16,7 +16,9 @@ The `make.bat` helper wraps common Windows tasks:
 make.bat build
 make.bat test
 make.bat preview 500000 32
+make.bat preview 50000 24 particles
 make.bat bench-preview 500000 60 results\sustained_preview_500k_32.csv 32
+make.bat bench-preview 50000 600 results\particles_50k.csv 24 standard particles
 make.bat bench-cpu 50000 600 0.1 results\cpu_dam_break_50k.csv 24 40
 make.bat bench-pair-gpu 50000 600 0.1 cfl01 24 40 3
 ```
@@ -118,7 +120,8 @@ candidate)) * 100`). It writes a per-time CSV plus mean and P95 summaries.
 Compare repeated runs and report the run-to-run spread; the density profile is
 a distribution diagnostic, not a free-surface volume metric.
 
-The CSV records the iteration count in its metadata and reports Jacobi GPU
+The render mode is included in the CSV metadata. The CSV records the iteration
+count and reports Jacobi GPU
 time, pre/post-projection divergence, phase-field-derived volume diagnostic,
 simulation time, and 16 vertical particle-slice counts per step.
 `phase_field_volume` is calibrated from the initial particle density and is
@@ -143,7 +146,17 @@ and the volume estimate is not physical volume conservation.
 Run `build/Release/cg_particle_preview.exe` to open a GPU fluid preview with
 50,000 deterministic particles. Pass another count (from 1 to 500,000) as the
 first argument and optionally choose grid resolution `24`, `32`, or `40` as
-the second. The preview uses a Vulkan 1.3 swapchain and dynamic rendering.
+the second. The optional render mode is `surface` (default) or `particles`:
+
+```powershell
+build\Release\cg_particle_preview.exe 50000 24 particles
+make.bat preview 50000 24 particles
+```
+
+Particle mode renders the simulation particles as colored points and skips
+surface-density splatting, blur, and marching-cubes extraction. If the device
+does not support Vulkan `largePoints`, it safely falls back to one-pixel
+points. The preview uses a Vulkan 1.3 swapchain and dynamic rendering.
 Each frame bins particles into cell-linked lists, gathers their contributions
 to the simulation grid, solves pressure, and updates particles. The gather
 pass traverses shared candidate bins once for all three velocity components
@@ -152,7 +165,9 @@ to reduce repeated linked-list walks. It then splats positions into a separate
 The opaque water mesh uses density-gradient normals and simple lighting; it
 is a surface-rendering baseline, not a refractive water material.
 `VK_EXT_shader_atomic_float` is required for surface-density splatting. The
-window title reports the combined simulation-and-render frame rate.
+surface mode requires `VK_EXT_shader_atomic_float`; particle mode does not
+perform the float-atomic surface passes. The window title reports the combined
+simulation-and-render frame rate.
 
 ## Vulkan checks
 
@@ -205,7 +220,14 @@ model, not a hardware performance-counter measurement.
 
 Use `--benchmark-visible` instead of `--benchmark` to show the same dam-break
 run with perspective projection, depth testing, environment geometry, and the
-liquid surface mesh. Its title displays step progress, current CFL, and
+liquid surface mesh. Add a final `particles` argument after the optional
+simulation method to render points instead, for example:
+
+```powershell
+build\Release\cg_particle_preview.exe --benchmark-visible 50000 600 0.1 results\visible_particles.csv 24 40 standard particles
+```
+
+Its title displays step progress, current CFL, and
 estimated volume error. The run exits after the requested number of steps;
 closing the window early marks the run as incomplete.
 

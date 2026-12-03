@@ -28,19 +28,19 @@ python -m unittest discover -s tests -v
 goto exit
 
 :preview
-build\Release\cg_particle_preview.exe %2 %3
+build\Release\cg_particle_preview.exe %2 %3 %4
 goto exit
 
 :bench_flow
-build\Release\cg_particle_preview.exe --benchmark %2 %3 %4 "%~5" %6 %7 %8
+build\Release\cg_particle_preview.exe --benchmark %2 %3 %4 "%~5" %6 %7 %8 %9
 goto exit
 
 :bench_visible
-build\Release\cg_particle_preview.exe --benchmark-visible %2 %3 %4 "%~5" %6 %7 %8
+build\Release\cg_particle_preview.exe --benchmark-visible %2 %3 %4 "%~5" %6 %7 %8 %9
 goto exit
 
 :bench_preview
-build\Release\cg_particle_preview.exe --benchmark-preview %2 %3 "%~4" %5 %6
+build\Release\cg_particle_preview.exe --benchmark-preview %2 %3 "%~4" %5 %6 %7
 goto exit
 
 :bench_cpu
@@ -70,10 +70,10 @@ goto exit
 echo Usage:
 echo   make.bat build
 echo   make.bat test
-echo   make.bat preview [particle-count] [grid-resolution]
-echo   make.bat bench-flow ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
-echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
-echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid] [standard^|st-flip]
+echo   make.bat preview [particle-count] [grid-resolution] [surface^|particles]
+echo   make.bat bench-flow ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [method] [surface^|particles]
+echo   make.bat bench-visible ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [method] [surface^|particles]
+echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid] [method] [surface^|particles]
 echo   make.bat bench-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
 echo   make.bat bench-pair-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv-base^> [grid] [jacobi-iterations]
 echo   make.bat bench-pair-gpu ^<particles^> ^<steps^> ^<target-cfl^> ^<tag^> [grid] [jacobi-iterations] [repeats]

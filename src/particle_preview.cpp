@@ -90,6 +90,21 @@ enum class SimulationMethod : uint32_t {
   StFlip = 7,
 };
 
+enum class RenderMode {
+  Surface,
+  Particles,
+};
+
+const char *renderModeName(RenderMode mode) {
+  switch (mode) {
+    case RenderMode::Surface:
+      return "surface";
+    case RenderMode::Particles:
+      return "particles";
+  }
+  throw std::invalid_argument("Invalid render mode value.");
+}
+
 const char *simulationMethodName(SimulationMethod method) {
   switch (method) {
     case SimulationMethod::Standard:
@@ -136,9 +151,18 @@ constexpr std::array<const char *, kGpuPassTimingCount> kGpuPassNames{
     "pressure_clear", "jacobi", "projection", "g2p", "advection",
     "surface_clear", "surface_splat", "surface_blur", "surface_extract",
     "environment_draw", "surface_draw", "total_frame"};
+constexpr size_t kSurfaceDrawPassIndex = 15;
 constexpr std::array<const char *, kGpuPassGroupCount> kGpuPassGroupNames{
     "p2g", "grid_operations", "pressure_solve", "projection", "g2p",
     "advection"};
+
+const char *gpuPassName(size_t index, RenderMode renderMode) {
+  if (index == kSurfaceDrawPassIndex &&
+      renderMode == RenderMode::Particles) {
+    return "particles_draw";
+  }
+  return kGpuPassNames[index];
+}
 
 std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
     const std::array<double, kGpuPassTimingCount> &passTimes) {
@@ -188,7 +212,7 @@ public:
                   uint32_t pressureIterations, bool damBreakBenchmark,
                   bool renderEnabled, bool collectParticleMetrics,
                   bool enableProfiling, bool enableValidation,
-                  SimulationMethod method) {
+                  SimulationMethod method, RenderMode renderMode) {
     window_ = window;
     particleCount_ = particleCount;
     gridResolution_ = gridResolution;
@@ -203,6 +227,7 @@ public:
     profilingEnabled_ = enableProfiling;
     validationEnabled_ = enableValidation;
     method_ = method;
+    renderMode_ = renderMode;
     previousDt_ = 0.01F;
     createInstanceAndSurface();
     selectDevice();
@@ -216,8 +241,11 @@ public:
     }
     createSimulationPipelines();
     if (renderEnabled_) {
-      createPipeline();
-      createSurfacePipeline();
+      if (renderMode_ == RenderMode::Particles) {
+        createPipeline();
+      } else {
+        createSurfacePipeline();
+      }
       createEnvironmentPipeline();
     }
     createCommandsAndSync();
@@ -326,60 +354,72 @@ public:
     computeBarrier(commandBuffer_);
 
     if (renderEnabled_) {
-    const uint32_t surfaceGroups = (surfaceCellCount_ + 255U) / 256U;
-    const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
-    dispatchPass(commandBuffer_, passPipelines_[10], particleSet_, surfaceGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[11], particleSet_, particleGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[12], particleSet_, surfaceGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[13], particleSet_,
-                  surfaceCubeGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 14);
+      if (renderMode_ == RenderMode::Surface) {
+        const uint32_t surfaceGroups = (surfaceCellCount_ + 255U) / 256U;
+        const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
+        dispatchPass(commandBuffer_, passPipelines_[10], particleSet_,
+                     surfaceGroups);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
+        computeBarrier(commandBuffer_);
+        dispatchPass(commandBuffer_, passPipelines_[11], particleSet_,
+                     particleGroups);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
+        computeBarrier(commandBuffer_);
+        dispatchPass(commandBuffer_, passPipelines_[12], particleSet_,
+                     surfaceGroups);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
+        computeBarrier(commandBuffer_);
+        dispatchPass(commandBuffer_, passPipelines_[13], particleSet_,
+                     surfaceCubeGroups);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 14);
 
-    VkBufferMemoryBarrier2 surfaceBarriers[2]{};
-    const VkBuffer surfaceBuffers[] = {
-        surfaceMeshBuffer_, surfaceDrawCommandBuffer_};
-    const VkDeviceSize surfaceBufferSizes[] = {
-        VK_WHOLE_SIZE, sizeof(VkDrawIndirectCommand)};
-    for (uint32_t index = 0; index < 2; ++index) {
-      surfaceBarriers[index] = {
-          VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-      surfaceBarriers[index].srcStageMask =
-          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-      surfaceBarriers[index].srcAccessMask =
-          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-      surfaceBarriers[index].dstStageMask =
-          VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-      surfaceBarriers[index].dstAccessMask =
-          VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
-      surfaceBarriers[index].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-      surfaceBarriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-      surfaceBarriers[index].buffer = surfaceBuffers[index];
-      surfaceBarriers[index].offset = 0;
-      surfaceBarriers[index].size = surfaceBufferSizes[index];
-    }
-    VkDependencyInfo surfaceDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    surfaceDependency.bufferMemoryBarrierCount = 2;
-    surfaceDependency.pBufferMemoryBarriers = surfaceBarriers;
-    vkCmdPipelineBarrier2(commandBuffer_, &surfaceDependency);
+        VkBufferMemoryBarrier2 surfaceBarriers[2]{};
+        const VkBuffer surfaceBuffers[] = {
+            surfaceMeshBuffer_, surfaceDrawCommandBuffer_};
+        const VkDeviceSize surfaceBufferSizes[] = {
+            VK_WHOLE_SIZE, sizeof(VkDrawIndirectCommand)};
+        for (uint32_t index = 0; index < 2; ++index) {
+          surfaceBarriers[index] = {
+              VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+          surfaceBarriers[index].srcStageMask =
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+          surfaceBarriers[index].srcAccessMask =
+              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+          surfaceBarriers[index].dstStageMask =
+              VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+          surfaceBarriers[index].dstAccessMask =
+              VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+              VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+          surfaceBarriers[index].srcQueueFamilyIndex =
+              VK_QUEUE_FAMILY_IGNORED;
+          surfaceBarriers[index].dstQueueFamilyIndex =
+              VK_QUEUE_FAMILY_IGNORED;
+          surfaceBarriers[index].buffer = surfaceBuffers[index];
+          surfaceBarriers[index].offset = 0;
+          surfaceBarriers[index].size = surfaceBufferSizes[index];
+        }
+        VkDependencyInfo surfaceDependency{
+            VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        surfaceDependency.bufferMemoryBarrierCount = 2;
+        surfaceDependency.pBufferMemoryBarriers = surfaceBarriers;
+        vkCmdPipelineBarrier2(commandBuffer_, &surfaceDependency);
+      } else {
+        for (uint32_t query = 11; query <= 14; ++query) {
+          writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, query);
+        }
+      }
 
-    // Makes the final particle writes visible to the vertex shader reading the shared SSBO.
-    VkMemoryBarrier2 computeToVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    computeToVertex.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    computeToVertex.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    computeToVertex.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-    computeToVertex.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-    VkDependencyInfo particleDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    particleDependency.memoryBarrierCount = 1;
-    particleDependency.pMemoryBarriers = &computeToVertex;
-    vkCmdPipelineBarrier2(commandBuffer_, &particleDependency);
+      // Makes the final particle writes visible to the particle vertex shader.
+      VkMemoryBarrier2 computeToVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+      computeToVertex.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+      computeToVertex.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+      computeToVertex.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+      computeToVertex.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+      VkDependencyInfo particleDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      particleDependency.memoryBarrierCount = 1;
+      particleDependency.pMemoryBarriers = &computeToVertex;
+      vkCmdPipelineBarrier2(commandBuffer_, &particleDependency);
 
     VkBufferMemoryBarrier2 environmentBarrier{
         VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -467,7 +507,7 @@ public:
     const std::array<float, 4> camera{
         0.65F, 0.42F,
         static_cast<float>(extent_.width) / static_cast<float>(extent_.height),
-        0.0F};
+        largePointsSupported_ ? maxPointSize_ : 1.0F};
     vkCmdPushConstants(commandBuffer_, pipelineLayout_,
                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(camera),
                        camera.data());
@@ -479,12 +519,25 @@ public:
     vkCmdDraw(commandBuffer_, environmentVertexCount_, 1, 0, 0);
     writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 15);
 
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      surfacePipeline_);
-    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            pipelineLayout_, 0, 1, &particleSet_, 0, nullptr);
-    vkCmdDrawIndirect(commandBuffer_, surfaceDrawCommandBuffer_, 0, 1,
-                      sizeof(VkDrawIndirectCommand));
+    if (renderMode_ == RenderMode::Surface) {
+      vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        surfacePipeline_);
+      vkCmdBindDescriptorSets(commandBuffer_,
+                              VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              pipelineLayout_, 0, 1, &particleSet_, 0,
+                              nullptr);
+      vkCmdDrawIndirect(commandBuffer_, surfaceDrawCommandBuffer_, 0, 1,
+                        sizeof(VkDrawIndirectCommand));
+    } else {
+      vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        pipeline_);
+      vkCmdBindDescriptorSets(commandBuffer_,
+                              VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              pipelineLayout_, 0, 1, &particleSet_, 0,
+                              nullptr);
+      vkCmdDraw(commandBuffer_, static_cast<uint32_t>(particleCount_), 1, 0,
+                0);
+    }
     writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 16);
     vkCmdEndRendering(commandBuffer_);
     depthInitialized_ = true;
@@ -928,6 +981,8 @@ private:
           vkEnumerateDeviceExtensionProperties(device,nullptr,&extensionCount,extensions.data());
           const bool floatAtomicExtension=std::any_of(extensions.begin(),extensions.end(),[](const auto &e){
             return std::strcmp(e.extensionName,VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)==0;});
+          const bool requiresSurfaceAtomics =
+              renderEnabled_ && renderMode_ == RenderMode::Surface;
           const bool swapchainExtension = !renderEnabled_ ||
               std::any_of(extensions.begin(), extensions.end(),
                           [](const auto &e) {
@@ -941,14 +996,18 @@ private:
           VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
           f2.pNext = &f13;
           vkGetPhysicalDeviceFeatures2(device, &f2);
+          const bool surfaceAtomicsSupported =
+              floatAtomicExtension && atomic.shaderBufferFloat32AtomicAdd;
           if ((!renderEnabled_ || f13.dynamicRendering) &&
-              f13.synchronization2 && floatAtomicExtension &&
-              swapchainExtension &&
-              atomic.shaderBufferFloat32AtomicAdd) {
+              f13.synchronization2 &&
+              (!requiresSurfaceAtomics || surfaceAtomicsSupported) &&
+              swapchainExtension) {
             physical_ = device;
             queueFamily_ = i;
             timestampValidBits_ = properties[i].timestampValidBits;
             timestampPeriodNs_ = deviceProperties.limits.timestampPeriod;
+            largePointsSupported_ = f2.features.largePoints == VK_TRUE;
+            maxPointSize_ = deviceProperties.limits.pointSizeRange[1];
             deviceName_ = deviceProperties.deviceName;
             return;
           }
@@ -966,13 +1025,24 @@ private:
     queueInfo.queueFamilyIndex = queueFamily_;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
+    const bool requiresSurfaceAtomics =
+        renderEnabled_ && renderMode_ == RenderMode::Surface;
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-    atomic.shaderBufferFloat32AtomicAdd=VK_TRUE;
+    atomic.shaderBufferFloat32AtomicAdd =
+        requiresSurfaceAtomics ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    features.pNext=&atomic;
+    features.pNext = requiresSurfaceAtomics ? &atomic : nullptr;
     features.dynamicRendering = renderEnabled_ ? VK_TRUE : VK_FALSE;
     features.synchronization2 = VK_TRUE;
-    std::vector<const char *> extensions{VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME};
+    VkPhysicalDeviceFeatures coreFeatures{};
+    coreFeatures.largePoints =
+        renderMode_ == RenderMode::Particles && largePointsSupported_
+            ? VK_TRUE
+            : VK_FALSE;
+    std::vector<const char *> extensions;
+    if (requiresSurfaceAtomics) {
+      extensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+    }
     if (renderEnabled_) {
       extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
@@ -980,6 +1050,7 @@ private:
     info.pNext = &features;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queueInfo;
+    info.pEnabledFeatures = &coreFeatures;
     info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
     checkVk(vkCreateDevice(physical_, &info, nullptr, &device_), "vkCreateDevice");
@@ -1385,7 +1456,9 @@ private:
       "pressure_jacobi.comp","velocity_projection.comp","g2p.comp",
       "advection.comp","surface_clear.comp","surface_splat.comp",
       "surface_blur.comp","marching_cubes.comp"};
-    passPipelines_.resize(14);
+    const size_t pipelineCount =
+        renderEnabled_ && renderMode_ == RenderMode::Surface ? 14U : 10U;
+    passPipelines_.resize(pipelineCount);
     for (size_t i=0;i<passPipelines_.size();++i) {
       const std::string path=std::string(CG_SHADER_DIR)+"/"+names[i]+".spv";
       VkShaderModule module=shaderModule(path.c_str());
@@ -1805,6 +1878,9 @@ private:
   bool profilingEnabled_ = false;
   bool validationEnabled_ = true;
   SimulationMethod method_ = SimulationMethod::Standard;
+  RenderMode renderMode_ = RenderMode::Surface;
+  bool largePointsSupported_ = false;
+  float maxPointSize_ = 1.0F;
   float previousDt_ = 0.01F;
   float phaseReferenceMass_ = 0.0F;
   uint32_t gridCellCount_ = 0;
@@ -1927,6 +2003,7 @@ int main(int argc, char **argv) {
   uint32_t gridResolution = 24;
   uint32_t pressureIterations = 40;
   SimulationMethod simulationMethod = SimulationMethod::Standard;
+  RenderMode renderMode = RenderMode::Surface;
   bool benchmark = false;
   uint32_t benchmarkSteps = 0;
   float targetCfl = 0.0F;
@@ -1959,34 +2036,48 @@ int main(int argc, char **argv) {
     if (parsed == "st-flip") return SimulationMethod::StFlip;
     throw std::invalid_argument("unsupported simulation method");
   };
+  const auto parseRenderMode = [](const char *argument) {
+    const std::string parsed(argument);
+    if (parsed == "surface") return RenderMode::Surface;
+    if (parsed == "particles") return RenderMode::Particles;
+    throw std::invalid_argument("unsupported render mode");
+  };
+  const auto isRenderModeArgument = [](const char *argument) {
+    const std::string parsed(argument);
+    return parsed == "surface" || parsed == "particles";
+  };
   if (argc > 1 && std::string(argv[1]) == "--help") {
     std::cout << "Usage:\n"
                  "  cg_particle_preview [particle-count] "
-                 "[grid-resolution: 24|32|40]\n"
+                 "[grid-resolution: 24|32|40] "
+                 "[render-mode: surface|particles]\n"
                  "  cg_particle_preview --benchmark <particle-count> <steps> "
                  "<target-cfl> <output.csv> [grid-resolution: 24|32|40] "
                  "[jacobi-iterations] [method: standard|st-flip|st-no-phase|"
-                 "st-linear-space|st-temporal-only]\n"
+                 "st-linear-space|st-temporal-only] "
+                 "[render-mode: surface|particles]\n"
                  "  cg_particle_preview --benchmark-visible <particle-count> "
                  "<steps> <target-cfl> <output.csv> "
                  "[grid-resolution: 24|32|40] [jacobi-iterations] "
                  "[method: standard|st-flip|st-no-phase|"
-                 "st-linear-space|st-temporal-only]\n"
+                 "st-linear-space|st-temporal-only] "
+                 "[render-mode: surface|particles]\n"
                  "  cg_particle_preview --benchmark-preview <particle-count> "
                  "<frames> <output.csv> [grid-resolution: 24|32|40] "
                  "[method: standard|st-flip|st-no-phase|st-linear-space|"
-                 "st-temporal-only]\n";
+                 "st-temporal-only] [render-mode: surface|particles]\n";
     return 0;
   }
   const std::string mode = argc > 1 ? argv[1] : "";
   const bool benchmarkVisible = mode == "--benchmark-visible";
   const bool sustainedPreviewBenchmark = mode == "--benchmark-preview";
   if (sustainedPreviewBenchmark) {
-    if (argc < 5 || argc > 7) {
+    if (argc < 5 || argc > 8) {
       std::cerr << "Usage: cg_particle_preview --benchmark-preview "
                    "<particle-count> <frames> <output.csv> "
                    "[grid-resolution: 24|32|40] [method: standard|st-flip|"
-                   "st-no-phase|st-linear-space|st-temporal-only]\n";
+                   "st-no-phase|st-linear-space|st-temporal-only] "
+                   "[render-mode: surface|particles]\n";
       return 2;
     }
     try {
@@ -1998,7 +2089,14 @@ int main(int argc, char **argv) {
       benchmarkSteps = static_cast<uint32_t>(parsedFrames);
       csvPath = argv[4];
       if (argc >= 6) gridResolution = parseGridResolution(argv[5]);
-      if (argc == 7) simulationMethod = parseSimulationMethod(argv[6]);
+      if (argc >= 7) {
+        if (isRenderModeArgument(argv[6])) {
+          renderMode = parseRenderMode(argv[6]);
+        } else {
+          simulationMethod = parseSimulationMethod(argv[6]);
+        }
+      }
+      if (argc == 8) renderMode = parseRenderMode(argv[7]);
     } catch (const std::exception &) {
       std::cerr << "Invalid preview benchmark arguments.\n";
       return 2;
@@ -2009,12 +2107,12 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (mode == "--benchmark" || benchmarkVisible) {
-    if (argc < 6 || argc > 9) {
+    if (argc < 6 || argc > 10) {
       std::cerr << "Usage: cg_particle_preview " << mode
                 << " <particle-count> <steps> <target-cfl> <output.csv> "
                    "[grid-resolution: 24|32|40] [jacobi-iterations] "
                    "[method: standard|st-flip|st-no-phase|st-linear-space|"
-                   "st-temporal-only]\n";
+                   "st-temporal-only] [render-mode: surface|particles]\n";
       return 2;
     }
     try {
@@ -2030,7 +2128,14 @@ int main(int argc, char **argv) {
       if (argc >= 8) {
         pressureIterations = parsePressureIterations(argv[7]);
       }
-      if (argc == 9) simulationMethod = parseSimulationMethod(argv[8]);
+      if (argc >= 9) {
+        if (isRenderModeArgument(argv[8])) {
+          renderMode = parseRenderMode(argv[8]);
+        } else {
+          simulationMethod = parseSimulationMethod(argv[8]);
+        }
+      }
+      if (argc == 10) renderMode = parseRenderMode(argv[9]);
     } catch (const std::exception &) {
       std::cerr << "Invalid benchmark arguments.\n";
       return 2;
@@ -2042,18 +2147,27 @@ int main(int argc, char **argv) {
     }
     benchmark = true;
   } else if (argc > 1) {
-    if (argc > 3) {
+    if (argc > 4) {
       std::cerr << "Usage: cg_particle_preview [particle-count] "
-                   "[grid-resolution: 24|32|40]\n";
+                   "[grid-resolution: 24|32|40] "
+                   "[render-mode: surface|particles]\n";
       return 2;
     }
     try {
       count = std::stoull(argv[1]);
-      if (argc == 3) gridResolution = parseGridResolution(argv[2]);
+      if (argc >= 3) {
+        if (isRenderModeArgument(argv[2])) {
+          renderMode = parseRenderMode(argv[2]);
+        } else {
+          gridResolution = parseGridResolution(argv[2]);
+        }
+      }
+      if (argc == 4) renderMode = parseRenderMode(argv[3]);
     } catch (const std::exception &) {
       MessageBoxW(nullptr,
                   L"Usage: cg_particle_preview [particle-count] "
-                  L"[grid-resolution: 24|32|40]",
+                  L"[grid-resolution: 24|32|40] "
+                  L"[render-mode: surface|particles]",
                   L"Invalid argument", MB_ICONERROR);
       return 2;
     }
@@ -2075,6 +2189,7 @@ int main(int argc, char **argv) {
       benchmarkCsv << "# mode=sustained-preview,particle_count=" << count
                    << ",frames=" << benchmarkSteps
                    << ",method=" << simulationMethodName(simulationMethod)
+                   << ",render_mode=" << renderModeName(renderMode)
                    << ",grid=" << gridResolution << 'x' << gridResolution
                    << 'x' << gridResolution
                    << ",warmup_frames=" << kSustainedPreviewWarmupFrames
@@ -2092,6 +2207,7 @@ int main(int argc, char **argv) {
                    << ",particle_count="
                    << count << ",steps=" << benchmarkSteps
                    << ",method=" << simulationMethodName(simulationMethod)
+                   << ",render_mode=" << renderModeName(renderMode)
                    << '\n'
                    << "# target_cfl=" << targetCfl
                    << ",analytic_initial_volume="
@@ -2145,7 +2261,8 @@ int main(int argc, char **argv) {
     renderer.initialize(window, count, gridResolution, pressureIterations,
                         benchmark, renderEnabled,
                         benchmark && !sustainedPreviewBenchmark, benchmark,
-                        !sustainedPreviewBenchmark, simulationMethod);
+                        !sustainedPreviewBenchmark, simulationMethod,
+                        renderMode);
     double initialEstimatedVolume = 0.0;
     double initialPhaseFieldVolume = 0.0;
     double benchmarkSimulatedTime = 0.0;
@@ -2181,7 +2298,8 @@ int main(int argc, char **argv) {
                       "estimated_memory_bandwidth_GBps,"
                       "gpu_frame_time_ms,host_wall_time_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
-        benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+        benchmarkCsv << ',' << gpuPassName(pass, renderMode)
+                    << "_gpu_ms";
       }
       for (const char *groupName : kGpuPassGroupNames) {
         benchmarkCsv << ',' << groupName << "_gpu_ms";
@@ -2205,7 +2323,8 @@ int main(int argc, char **argv) {
                    << '\n'
                    << "frame,dt,host_frame_ms,gpu_frame_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
-        benchmarkCsv << ',' << kGpuPassNames[pass] << "_gpu_ms";
+        benchmarkCsv << ',' << gpuPassName(pass, renderMode)
+                    << "_gpu_ms";
       }
       for (const char *groupName : kGpuPassGroupNames) {
         benchmarkCsv << ',' << groupName << "_gpu_ms";
@@ -2296,6 +2415,8 @@ int main(int argc, char **argv) {
                     << "Particles: " << count << '\n'
                     << "Method: " << simulationMethodName(simulationMethod)
                     << '\n'
+                    << "Render mode: " << renderModeName(renderMode)
+                    << '\n'
                     << "Grid: " << gridResolution << 'x' << gridResolution
                     << 'x' << gridResolution << '\n'
                     << "Resolution: " << extent.width << 'x' << extent.height
@@ -2315,7 +2436,7 @@ int main(int argc, char **argv) {
                     << percentile(gpuFrameSamples, 0.95) << " ms\n"
                     << "GPU pass means (ms):\n";
           for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
-            std::cout << "  " << kGpuPassNames[pass] << ": "
+            std::cout << "  " << gpuPassName(pass, renderMode) << ": "
                       << mean(gpuPassSamples[pass]) << '\n';
           }
           std::cout << "GPU pass group means (ms):\n";
@@ -2426,11 +2547,15 @@ int main(int argc, char **argv) {
         completedBenchmarkSteps = benchmarkStep;
 
         if (benchmarkVisible) {
+          const char *renderModeText = renderModeName(renderMode);
+          const std::wstring wideRenderMode(
+              renderModeText, renderModeText + std::strlen(renderModeText));
           const std::wstring title =
               L"Dam-break benchmark | " + std::to_wstring(count) +
               L" particles | step " + std::to_wstring(benchmarkStep) +
               L"/" + std::to_wstring(benchmarkSteps) + L" | CFL " +
-              std::to_wstring(cfl) + L" | volume error est. " +
+              std::to_wstring(cfl) + L" | " + wideRenderMode +
+              L" | volume error est. " +
               std::to_wstring(volumeLossPercent) + L"%";
           SetWindowTextW(window, title.c_str());
         }
@@ -2451,6 +2576,8 @@ int main(int argc, char **argv) {
           std::cout << "Dam-break benchmark complete\n"
                     << "Particles: " << count << '\n'
                     << "Method: " << simulationMethodName(simulationMethod)
+                    << '\n'
+                    << "Render mode: " << renderModeName(renderMode)
                     << '\n'
                     << "Steps: " << benchmarkSteps << '\n'
                     << "Target CFL: " << targetCfl << '\n'
@@ -2503,7 +2630,8 @@ int main(int argc, char **argv) {
           for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
             const double passMean = mean(gpuPassSamples[pass]);
             if (passMean > 0.0) {
-              std::cout << "  " << kGpuPassNames[pass] << ": " << passMean
+              std::cout << "  " << gpuPassName(pass, renderMode) << ": "
+                        << passMean
                        << '\n';
             }
           }
@@ -2520,8 +2648,12 @@ int main(int argc, char **argv) {
       const float elapsed = std::chrono::duration<float>(now - fpsStart).count();
       if (elapsed >= 1.0F) {
         const float fps = frames / elapsed;
-        const std::wstring title = L"CG Vulkan Particle Preview | " + std::to_wstring(count) +
-                                   L" points | " + std::to_wstring(fps) + L" FPS | GPU FLIP prototype + Vulkan render";
+        const char *renderModeText = renderModeName(renderMode);
+        const std::wstring title =
+            L"CG Vulkan Particle Preview | " + std::to_wstring(count) +
+            L" particles | " + std::to_wstring(fps) + L" FPS | " +
+            std::wstring(renderModeText,
+                         renderModeText + std::strlen(renderModeText));
         SetWindowTextW(window, title.c_str());
         frames = 0;
         fpsStart = now;

@@ -36,5 +36,7 @@ void main() {
         -focal_length * view_y / depth,
         depth / 5.0,
         1.0);
-    gl_PointSize = point_color.r > 0.9 ? 3.0 : max(1.0, 4.0 / depth);
+    gl_PointSize = camera.padding > 1.0
+                       ? min(max(1.0, 4.0 / depth), camera.padding)
+                       : 1.0;
 }

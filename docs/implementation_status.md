@@ -14,6 +14,10 @@ step at that scale on a consumer GPU.
 - The mesh uses density-gradient normals and an opaque lit material. A static
   environment mesh supplies the floor, two open boundary walls, a solid orange
   cube, and an upright cone; water refraction and a skybox are not implemented.
+- Preview rendering can be selected as the existing surface mesh or colored
+  particle points. Particle mode skips surface-density and marching-cubes GPU
+  passes and uses Vulkan `largePoints` when available, falling back to
+  one-pixel points.
 - GPU barriers order all dependent simulation, density, extraction, indirect
   draw, and vertex-read operations. There is no per-frame particle readback or
   CPU mesh upload.
