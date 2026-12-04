@@ -204,29 +204,33 @@ To determine whether the observed divergence improvements are sensitive to press
 
 ### 9.1 Study Setup
 
-* **Hardware:** Intel(R) UHD Graphics *(Note: Run on integrated graphics over longer trajectories; absolute timing metrics should not be directly compared to the RTX 4060 baseline in Section 4).*
-* **Configuration:** $50,000$ particles, $24 \times 24 \times 24$ grid, Target CFL $5$, $600$ simulation steps per run.
+* **Hardware:** NVIDIA GeForce RTX 4060 Laptop GPU (device verified from each CSV's `# device=` line).
+* **Configuration:** $50,000$ particles, $40 \times 40 \times 40$ grid ($\approx 6.6$ particles per initial fluid cell), Target CFL $5$, $600$ simulation steps per run.
+* **Solver:** two-layer velocity extrapolation into air after projection, RK3 (Ralston) advection through the grid velocity with local CFL $\le 1$, FLIP/PIC blend $0.98$. Earlier sections (4–8) used the previous solver (forward-Euler particle advection, blend $0.95$, $24^3$ grid) and are not directly comparable.
 * **Protocol:** $3$ repeats per configuration ($24$ runs total), alternating execution order between Standard FLIP and ST-FLIP.
+
+This study replaces an earlier run of the same sweep that had executed on Intel UHD Graphics. Full details are in `docs/st_flip_jacobi_experiment_summary.md`.
 
 ### 9.2 Results (Mean across 3 Repeats × 600 Steps)
 
 | Jacobi Iterations | Method | Post-Projection Divergence RMS | Jacobi GPU Time (ms) | P2G Gather Time (ms) | GPU Frame Time (ms) |
 | :---: | :--- | :---: | :---: | :---: | :---: |
-| **20** | Standard FLIP | **$0.26636$** | **$0.542$** | $43.080$ | $48.615$ |
-| | ST-FLIP | $0.61993$ *(+132.8%)* | $0.675$ | $35.196$ | **$41.985$** |
-| **40** | Standard FLIP | $0.24262$ | $1.410$ | $34.167$ | $43.234$ |
-| | ST-FLIP | **$0.14594$** *(-39.8%)* | **$1.361$** | $34.188$ | **$42.037$** |
-| **50** | Standard FLIP | $0.15437$ | **$1.439$** | $33.035$ | $40.800$ |
-| | ST-FLIP | **$0.07851$** *(-49.1%)* | $1.680$ | $30.044$ | **$38.179$** |
-| **100** | Standard FLIP | $0.017997$ | **$2.884$** | $25.102$ | **$34.605$** |
-| | ST-FLIP | **$0.005127$** *(-71.5%)* | $3.342$ | $26.962$ | $36.835$ |
+| **20** | Standard FLIP | **$0.4499$** | **$2.826$** | $14.625$ | $35.262$ |
+| | ST-FLIP | $1.0052$ *(+123.4%)* | $3.036$ | $10.202$ | **$32.536$** |
+| **40** | Standard FLIP | $0.4592$ | **$6.044$** | $8.968$ | **$33.986$** |
+| | ST-FLIP | **$0.3480$** *(-24.2%)* | $6.223$ | $9.753$ | $35.435$ |
+| **50** | Standard FLIP | $0.3144$ | **$7.660$** | $8.799$ | **$35.708$** |
+| | ST-FLIP | **$0.2041$** *(-35.1%)* | $7.814$ | $9.670$ | $36.915$ |
+| **100** | Standard FLIP | $0.05135$ | **$15.157$** | $7.420$ | **$41.238$** |
+| | ST-FLIP | **$0.04157$** *(-19.0%)* | $15.607$ | $8.195$ | $43.168$ |
 
 ### 9.3 Key Takeaways & Caveats
 
-1. **Iteration Threshold Sensitivity:** ST-FLIP significantly outperforms Standard FLIP in post-projection divergence at **$40$ ($-39.8\%$), $50$ ($-49.1\%$), and $100$ ($-71.5\%$) iterations**, achieving a minimum divergence of $0.005127$ at $100$ iterations. However, at **$20$ iterations**, ST-FLIP degrades substantially ($+132.8\%$ higher divergence), indicating that ST-FLIP requires sufficient pressure-solver iterations ($\ge 40$) to remain effective.
-2. **Linear Jacobi Cost vs. Non-Linear Frame Time:** Jacobi GPU time scales linearly with iteration count ($\approx 5.0\times\text{--}5.3\times$ increase from $20$ to $100$ iterations). However, total GPU frame time does not scale monotonically because **P2G gather** dominates execution time and fluctuates depending on particle spatial distribution along each trajectory.
-3. **Realized CFL Divergence:** Despite a fixed Target CFL of $5$, realized mean CFL varied across runs (e.g., at $20$ iterations, Standard FLIP averaged $\approx 1.28\text{--}1.39$ vs. ST-FLIP at $\approx 2.90$; at $100$ iterations, Standard FLIP averaged $\approx 3.00$ vs. ST-FLIP at $\approx 2.14\text{--}2.19$). Thus, divergence differences reflect coupled trajectory dynamics rather than isolated solver behavior on identical particle states.
-4. **Recommended Operating Points:** **$50$ iterations** offers the best trade-off between divergence quality ($0.07851$) and Jacobi solver overhead ($1.680\text{ ms}$), while **$100$ iterations** is recommended when minimum divergence ($0.005127$) is prioritized.
+1. **Iteration Threshold Sensitivity:** ST-FLIP outperforms Standard FLIP in post-projection divergence at **$40$ ($-24.2\%$), $50$ ($-35.1\%$), and $100$ ($-19.0\%$) iterations**, reaching a minimum of $0.04157$ at $100$ iterations. At **$20$ iterations**, ST-FLIP degrades substantially ($+123.4\%$), so ST-FLIP needs at least $40$ pressure iterations to be effective.
+2. **Linear Jacobi Cost:** Jacobi GPU time scales linearly with iteration count ($\approx 5.1\times\text{--}5.4\times$ from $20$ to $100$ iterations, about $0.15\text{ ms}$ per iteration on $40^3$). On this grid Jacobi is a large share of the frame ($\approx 37\%$ at $100$ iterations), so frame time rises at high iteration counts, while P2G gather still varies with the particle distribution.
+3. **Realized CFL Divergence:** Despite a fixed Target CFL of $5$, realized mean CFL varied (e.g., at $20$ iterations Standard FLIP averaged $\approx 2.3$ vs. ST-FLIP $\approx 3.2$; at $100$ iterations $\approx 3.0$ vs. $\approx 2.8$). The lower realized CFL also explains why Standard FLIP's divergence at $20$ iterations is slightly below its value at $40$.
+4. **Volume:** Grid-velocity RK advection lowered divergence but let particles bunch together, giving a thinner settled fluid layer than the earlier forward-Euler advection. The final occupied-cell volume-loss estimate was $\approx 58\text{--}81\%$, decreasing with more iterations.
+5. **Recommended Operating Points:** **$50$ iterations** gives the largest ST-FLIP advantage and a good trade-off ($0.2041$ divergence at $7.81\text{ ms}$ Jacobi time); **$100$ iterations** is recommended when minimum divergence ($0.04157$) is prioritized.
 
 ## 10. Conclusion and Next Steps
 
@@ -235,7 +239,7 @@ The completed baseline, ablation, and Jacobi iteration experiments provide stron
 Key findings across the project to date:
 
 * **Solver Sensitivity:** ST-FLIP requires at least $40$ Jacobi iterations to realize its divergence-reduction benefits; $50$ iterations provides a practical performance-quality balance, while $20$ iterations is unstable/ineffective.
-* **Computational Profile:** Jacobi pass overhead scales linearly with iteration count, whereas P2G gather remains the primary runtime bottleneck and varies with particle distribution.
+* **Computational Profile:** Jacobi pass overhead scales linearly with iteration count; on the $40^3$ grid it becomes a major part of the frame at $100$ iterations, while P2G gather still varies with particle distribution.
 * **Component Impact:** Ablation probes indicate that phase-dependent pressure coefficients are a primary driver of divergence reduction.
 
 ### Next Priorities
