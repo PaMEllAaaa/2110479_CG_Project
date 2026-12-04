@@ -16,6 +16,15 @@ else()
     target_compile_options(cg_cpu_flip_benchmark PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# Checks the particle-density volume metric on synthetic particle sets.
+add_executable(cg_fluid_volume_test tests/fluid_volume_test.cpp)
+target_compile_features(cg_fluid_volume_test PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(cg_fluid_volume_test PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(cg_fluid_volume_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # Builds the Windows fluid preview using Vulkan dynamic rendering.
 if(WIN32)
     add_executable(cg_particle_preview src/particle_preview.cpp)

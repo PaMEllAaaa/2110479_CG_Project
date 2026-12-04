@@ -17,11 +17,18 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "dam_break_scene.h"
+#include "fluid_volume.h"
+
+constexpr uint32_t kFluidVolumeSamples = 80;
+constexpr double kFluidVolumeKernelRadius = 0.04;
 
 namespace {
 
@@ -122,11 +129,7 @@ const char *simulationMethodName(SimulationMethod method) {
   throw std::invalid_argument("Invalid simulation method value.");
 }
 
-using Position3 = std::array<float, 3>;
 constexpr float kGravity = 9.8F;
-constexpr double kAnalyticInitialFluidVolume =
-    0.30 * 0.56 * 0.76 -
-    3.14159265358979323846 * 0.075 * 0.075 * 0.20 / 3.0;
 constexpr size_t kDensitySliceCount = 16;
 constexpr uint32_t kGpuTimestampQueryCount = 18;
 constexpr uint32_t kComputeTimestampQueryCount = 12;
@@ -177,30 +180,6 @@ std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
       passTimes[kAdvectionPass],
   };
 }
-constexpr Position3 kCubeMin{0.72F, 0.0F, 0.12F};
-constexpr Position3 kCubeMax{0.88F, 0.16F, 0.28F};
-constexpr float kConeCenterX = 0.20F;
-constexpr float kConeCenterZ = 0.80F;
-constexpr float kConeBaseY = 0.0F;
-constexpr float kConeRadius = 0.12F;
-constexpr float kConeHeight = 0.32F;
-
-bool insideSceneObstacle(float x, float y, float z) {
-  const bool insideCube =
-      x >= kCubeMin[0] && x < kCubeMax[0] &&
-      y >= kCubeMin[1] && y < kCubeMax[1] &&
-      z >= kCubeMin[2] && z < kCubeMax[2];
-  const float coneHeight = y - kConeBaseY;
-  if (coneHeight < 0.0F || coneHeight > kConeHeight) return insideCube;
-  const float coneRadius =
-      kConeRadius * (1.0F - coneHeight / kConeHeight);
-  const float offsetX = x - kConeCenterX;
-  const float offsetZ = z - kConeCenterZ;
-  const bool insideCone =
-      offsetX * offsetX + offsetZ * offsetZ < coneRadius * coneRadius;
-  return insideCube || insideCone;
-}
-
 // Owns the Win32 Vulkan surface, swapchain, dynamic-rendering pipeline, and point buffer.
 class PointRenderer {
 public:
@@ -659,6 +638,17 @@ public:
   };
 
   uint32_t gridCellCount() const { return gridCellCount_; }
+
+  // Particle-density fluid volume (fluid_volume.h) of the particles as they
+  // are after the last completed step. Call after collectBenchmarkMetrics(),
+  // which waits for the frame fence.
+  FluidVolumeEstimator::Result measureFluidVolume(
+      FluidVolumeEstimator &estimator) const {
+    const auto *particles = static_cast<const Particle *>(mappedParticles_);
+    return estimator.measure(particleCount_, [particles](size_t index) {
+      return particles[index].position;
+    });
+  }
   uint32_t gridResolution() const { return gridResolution_; }
   uint32_t pressureIterations() const { return pressureIterations_; }
   VkExtent2D swapchainExtent() const { return extent_; }
@@ -2260,7 +2250,11 @@ int main(int argc, char **argv) {
                    << ",analytic_initial_volume="
                    << 0.30 * 0.56 * 0.76 -
                           3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
-                   << ",volume_metric=occupied-cell-density-estimate,"
+                   << ",volume_metric=particle-density-iso0.5(samples="
+                   << kFluidVolumeSamples << "^3;kernel=poly6;radius="
+                   << kFluidVolumeKernelRadius
+                   << ";rest_density=N/analytic_initial_volume),"
+                      "legacy_volume_metric=occupied-cell-density-estimate,"
                       "divergence_metric=fluid-cell-rms-before-after-projection,"
                       "bandwidth=estimated-model\n";
     }
@@ -2312,6 +2306,9 @@ int main(int argc, char **argv) {
                         renderMode);
     double initialEstimatedVolume = 0.0;
     double initialPhaseFieldVolume = 0.0;
+    double initialFluidVolume = 0.0;
+    double maxFluidVolumeLossPercent = 0.0;
+    std::unique_ptr<FluidVolumeEstimator> fluidVolumeEstimator;
     double benchmarkSimulatedTime = 0.0;
     float benchmarkDt = 0.01F;
     if (benchmark && !sustainedPreviewBenchmark) {
@@ -2320,6 +2317,15 @@ int main(int argc, char **argv) {
           renderer.collectBenchmarkMetrics();
       initialEstimatedVolume = initialMetrics.estimatedFluidVolume;
       initialPhaseFieldVolume = initialMetrics.phaseFieldVolume;
+      fluidVolumeEstimator = std::make_unique<FluidVolumeEstimator>(
+          kFluidVolumeSamples, kFluidVolumeKernelRadius,
+          static_cast<double>(count) / kAnalyticInitialFluidVolume,
+          insideSceneObstacle);
+      initialFluidVolume =
+          renderer.measureFluidVolume(*fluidVolumeEstimator).volume;
+      if (initialFluidVolume <= 0.0) {
+        throw std::runtime_error("Initial particle-density volume is zero.");
+      }
       if (initialEstimatedVolume <= 0.0) {
         throw std::runtime_error(
             "Initial voxelized fluid volume estimate is zero.");
@@ -2327,10 +2333,13 @@ int main(int argc, char **argv) {
       benchmarkCsv << "# device=" << renderer.deviceName()
                    << ",method=" << simulationMethodName(simulationMethod)
                    << ",grid_v0=" << initialEstimatedVolume
-                   << ",phase_field_v0=" << initialPhaseFieldVolume << '\n'
+                   << ",phase_field_v0=" << initialPhaseFieldVolume
+                   << ",fluid_volume_v0=" << initialFluidVolume << '\n'
                    << "step,simulation_time_sec,dt,max_speed,cfl,"
+                      "fluid_volume,fluid_volume_loss_percent,"
+                      "fluid_density_ratio,"
                       "initial_fluid_volume,estimated_fluid_volume,"
-                      "volume_loss_percent,phase_field_volume,"
+                      "occupied_cell_volume_loss_percent,phase_field_volume,"
                       "phase_field_volume_loss_percent,"
                       "grid_deposited_particle_count,"
                       "grid_deposit_particle_delta,"
@@ -2534,9 +2543,20 @@ int main(int argc, char **argv) {
                      estimatedBytesPerJacobiCellIteration);
         const double estimatedBandwidthGBps =
             estimatedBytes / (metrics.gpuFrameTimeMs * 1.0e6);
+        // Measured after host_wall_time_ms so the CPU-side metric does not
+        // inflate the timing columns.
+        const FluidVolumeEstimator::Result fluidVolume =
+            renderer.measureFluidVolume(*fluidVolumeEstimator);
+        const double fluidVolumeLossPercent =
+            100.0 * std::abs(fluidVolume.volume - initialFluidVolume) /
+            initialFluidVolume;
+        maxFluidVolumeLossPercent =
+            std::max(maxFluidVolumeLossPercent, fluidVolumeLossPercent);
         benchmarkCsv << (benchmarkStep + 1U) << ','
                      << benchmarkSimulatedTime << ',' << stepDt << ','
                      << metrics.maxSpeed << ',' << cfl << ','
+                     << fluidVolume.volume << ',' << fluidVolumeLossPercent
+                     << ',' << fluidVolume.meanFluidDensityRatio << ','
                      << initialEstimatedVolume << ','
                      << metrics.estimatedFluidVolume << ','
                      << volumeLossPercent << ','
@@ -2642,6 +2662,12 @@ int main(int argc, char **argv) {
                     << "Particle mean: x=" << metrics.meanPosition[0]
                     << ", y=" << metrics.meanPosition[1]
                     << ", z=" << metrics.meanPosition[2] << '\n'
+                    << "Particle-density fluid volume V0 / final: "
+                    << initialFluidVolume << " / " << fluidVolume.volume
+                    << " (analytic " << kAnalyticInitialFluidVolume << ")\n"
+                    << "Fluid volume loss final / max: "
+                    << fluidVolumeLossPercent << "% / "
+                    << maxFluidVolumeLossPercent << "%\n"
                     << "Maximum occupied-cell volume error estimate: "
                     << maxVolumeErrorPercent << "%\n"
                     << "Final P2G deposited particles / delta: "
