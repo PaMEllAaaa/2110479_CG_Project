@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from results_manifest import git_state, write_manifest  # noqa: E402
 
 
-def check_device(csv_path, required):
+def check_device(csv_path, required, allow_missing=False):
     """Stops the sweep if the benchmark ran on an unexpected GPU."""
     if not required:
         return
@@ -24,14 +24,40 @@ def check_device(csv_path, required):
                     )
                 print(f"  device: {device}", flush=True)
                 return
-    raise SystemExit(f"{csv_path} has no '# device=' line")
+    if not allow_missing:
+        raise SystemExit(f"{csv_path} has no '# device=' line")
+
+
+def cfl_label(cfl):
+    """File-name-safe CFL label: 0.25 -> cfl0p25, 5.0 -> cfl5."""
+    return "cfl" + f"{cfl:g}".replace(".", "p")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--particles", type=int, default=50000)
     parser.add_argument("--steps", type=int, default=600)
-    parser.add_argument("--target-cfl", type=float, default=0.1)
+    parser.add_argument(
+        "--target-cfl",
+        type=float,
+        nargs="+",
+        default=[0.1],
+        help="One or more target CFL values. With several values (a CFL "
+        "sweep) file names become gpu_<tag>_cfl<value>_r<N>_<method>.csv",
+    )
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        choices=("standard", "st-flip"),
+        default=["standard", "st-flip"],
+        help="Methods to run (default both, alternating order per repeat)",
+    )
+    parser.add_argument(
+        "--keep-going",
+        action="store_true",
+        help="Record a run that exits with an error (e.g. a blow-up at high "
+        "CFL) in manifest params.failed_runs and continue with the next run",
+    )
     # 50k particles on 40^3 is ~6.6 particles per initial fluid cell.
     parser.add_argument("--grid", type=int, choices=(24, 32, 40), default=40)
     parser.add_argument("--jacobi", type=int, default=40)
@@ -70,7 +96,7 @@ def main():
         parser.error("--repeats must be at least 1")
     if args.steps < 1 or args.particles < 1 or args.jacobi < 1:
         parser.error("particles, steps, and jacobi iterations must be positive")
-    if args.target_cfl <= 0.0:
+    if any(cfl <= 0.0 for cfl in args.target_cfl):
         parser.error("--target-cfl must be positive")
     if not args.exe.is_file():
         parser.error(f"GPU benchmark executable not found: {args.exe}")
@@ -92,42 +118,64 @@ def main():
     params = {
         "particles": args.particles,
         "steps": args.steps,
-        "target_cfl": args.target_cfl,
+        "target_cfl": (args.target_cfl[0] if len(args.target_cfl) == 1
+                       else args.target_cfl),
         "grid": args.grid,
         "jacobi_iterations": args.jacobi,
         "repeats": args.repeats,
         "tag": args.tag,
-        "methods": ["standard", "st-flip"],
+        "methods": list(args.methods),
         "order": "alternating per repeat",
         "require_gpu": args.require_gpu,
     }
     if exp_dir is not None and git["dirty"]:
         print("warning: working tree has uncommitted changes; the manifest "
               "records them as dirty_files", flush=True)
-    methods = ("standard", "st-flip")
+    methods = tuple(args.methods)
+    sweep = len(args.target_cfl) > 1
+    failed_runs = []
+    if args.keep_going:
+        params["failed_runs"] = failed_runs
     for repeat in range(1, args.repeats + 1):
         order = methods if repeat % 2 else tuple(reversed(methods))
-        for method in order:
-            csv_path = args.output_dir / (
-                f"gpu_{args.tag}_r{repeat}_{method}.csv"
-            )
-            command = [
-                str(args.exe),
-                "--benchmark",
-                str(args.particles),
-                str(args.steps),
-                str(args.target_cfl),
-                str(csv_path),
-                str(args.grid),
-                str(args.jacobi),
-                method,
-            ]
-            print(f"Run {repeat}/{args.repeats}: {method} -> {csv_path}", flush=True)
-            subprocess.run(command, check=True)
-            check_device(csv_path, args.require_gpu)
-            if exp_dir is not None:
-                write_manifest(exp_dir, command=command, params=params, git=git,
-                               created=started)
+        for cfl in args.target_cfl:
+            tag = f"{args.tag}_{cfl_label(cfl)}" if sweep else args.tag
+            for method in order:
+                csv_path = args.output_dir / f"gpu_{tag}_r{repeat}_{method}.csv"
+                bench_command = [
+                    str(args.exe),
+                    "--benchmark",
+                    str(args.particles),
+                    str(args.steps),
+                    str(cfl),
+                    str(csv_path),
+                    str(args.grid),
+                    str(args.jacobi),
+                    method,
+                ]
+                print(f"Run {repeat}/{args.repeats}: {method}, target CFL {cfl:g}"
+                      f" -> {csv_path}", flush=True)
+                result = subprocess.run(bench_command, check=not args.keep_going)
+                if result.returncode != 0:
+                    # Only reached with --keep-going.
+                    print(f"  FAILED with exit code {result.returncode}; "
+                          "continuing", flush=True)
+                    failed_runs.append({
+                        "csv": csv_path.name,
+                        "method": method,
+                        "target_cfl": cfl,
+                        "repeat": repeat,
+                        "steps": args.steps,
+                        "returncode": result.returncode,
+                    })
+                if csv_path.is_file():
+                    # A run that crashed early may not have written its
+                    # device line yet.
+                    check_device(csv_path, args.require_gpu,
+                                 allow_missing=result.returncode != 0)
+                if exp_dir is not None:
+                    write_manifest(exp_dir, command=command, params=params,
+                                   git=git, created=started)
     if exp_dir is not None:
         print(f"Manifest: {exp_dir / 'manifest.json'}", flush=True)
 
