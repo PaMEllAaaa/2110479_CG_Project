@@ -25,8 +25,10 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -381,7 +383,9 @@ public:
     createCommandsAndSync();
   }
 
-  void draw(float dt) {
+  // Returns false when the swapchain was out of date and nothing was
+  // submitted (e.g. the window was minimized or the display changed).
+  bool draw(float dt) {
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     auto &sim = *static_cast<SimulationParameters *>(mappedParameters_);
     sim.previousDt = previousDt_;
@@ -394,7 +398,7 @@ public:
       VkResult acquired = vkAcquireNextImageKHR(
           device_, swapchain_, UINT64_MAX, imageAvailable_, VK_NULL_HANDLE,
           &imageIndex);
-      if (acquired == VK_ERROR_OUT_OF_DATE_KHR) return;
+      if (acquired == VK_ERROR_OUT_OF_DATE_KHR) return false;
       if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
         checkVk(acquired, "vkAcquireNextImageKHR");
       }
@@ -761,6 +765,7 @@ public:
         checkVk(result, "vkQueuePresentKHR");
       }
     }
+    return true;
   }
 
   struct BenchmarkMetrics {
@@ -809,6 +814,57 @@ public:
   uint32_t pressureIterations() const { return pressureIterations_; }
   VkExtent2D swapchainExtent() const { return extent_; }
   const std::string &deviceName() const { return deviceName_; }
+
+  // One CSV comment field list describing GPU memory use, split into the
+  // device-local heap (VRAM) and the other heaps (system memory the GPU
+  // reads over PCIe). app_* counts this renderer's own vkAllocateMemory
+  // calls; budget_* is VK_EXT_memory_budget's per-process heap usage, which
+  // also covers driver-owned memory such as swapchain images.
+  std::string memoryReport(const char *prefix) const {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 memory{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    memory.pNext = memoryBudgetSupported_ ? &budget : nullptr;
+    vkGetPhysicalDeviceMemoryProperties2(physical_, &memory);
+    VkDeviceSize appLocal = 0;
+    VkDeviceSize appHost = 0;
+    VkDeviceSize usageLocal = 0;
+    VkDeviceSize usageHost = 0;
+    VkDeviceSize budgetLocal = 0;
+    VkDeviceSize heapLocal = 0;
+    const auto &properties = memory.memoryProperties;
+    for (uint32_t heap = 0; heap < properties.memoryHeapCount; ++heap) {
+      const bool local = (properties.memoryHeaps[heap].flags &
+                          VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+      (local ? appLocal : appHost) += allocatedHeapBytes_[heap];
+      (local ? usageLocal : usageHost) += budget.heapUsage[heap];
+      if (local) {
+        budgetLocal += budget.heapBudget[heap];
+        heapLocal += properties.memoryHeaps[heap].size;
+      }
+    }
+    std::ostringstream out;
+    out << prefix << "app_device_local_bytes=" << appLocal << ','
+        << prefix << "app_host_visible_bytes=" << appHost << ','
+        << prefix << "app_allocation_count=" << allocations_.size() << ',';
+    if (memoryBudgetSupported_) {
+      out << prefix << "budget_device_local_usage_bytes=" << usageLocal
+          << ',' << prefix << "budget_host_usage_bytes=" << usageHost << ','
+          << prefix << "budget_device_local_budget_bytes=" << budgetLocal;
+    } else {
+      out << prefix << "budget_device_local_usage_bytes=NA," << prefix
+          << "budget_host_usage_bytes=NA," << prefix
+          << "budget_device_local_budget_bytes=NA";
+    }
+    out << ',' << prefix << "device_local_heap_bytes=" << heapLocal << ','
+        << prefix << "allocations=";
+    for (size_t i = 0; i < allocations_.size(); ++i) {
+      out << (i ? ";" : "") << 'h' << allocations_[i].first << ':'
+          << allocations_[i].second;
+    }
+    return out.str();
+  }
   SimulationMethod method() const { return method_; }
   bool damBreakScene() const { return damBreakScene_; }
   float lastDt() const { return lastDt_; }
@@ -1124,6 +1180,15 @@ private:
     }
   }
 
+  void trackAllocation(const VkMemoryAllocateInfo &allocation) {
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(physical_, &memory);
+    const uint32_t heap =
+        memory.memoryTypes[allocation.memoryTypeIndex].heapIndex;
+    allocatedHeapBytes_[heap] += allocation.allocationSize;
+    allocations_.emplace_back(heap, allocation.allocationSize);
+  }
+
   uint32_t findMemoryType(uint32_t allowed, VkMemoryPropertyFlags required) {
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(physical_, &memory);
@@ -1290,6 +1355,11 @@ private:
             largePointsSupported_ = f2.features.largePoints == VK_TRUE;
             maxPointSize_ = deviceProperties.limits.pointSizeRange[1];
             deviceName_ = deviceProperties.deviceName;
+            memoryBudgetSupported_ = std::any_of(
+                extensions.begin(), extensions.end(), [](const auto &e) {
+                  return std::strcmp(e.extensionName,
+                                     VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+                });
             bestScore = score;
             break;
           }
@@ -1331,6 +1401,9 @@ private:
     }
     if (renderEnabled_) {
       extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
+    if (memoryBudgetSupported_) {
+      extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
@@ -1422,6 +1495,7 @@ private:
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     checkVk(vkAllocateMemory(device_, &allocation, nullptr, &depthMemory_),
             "vkAllocateMemory(depth)");
+    trackAllocation(allocation);
     checkVk(vkBindImageMemory(device_, depthImage_, depthMemory_, 0),
             "vkBindImageMemory(depth)");
 
@@ -1449,6 +1523,7 @@ private:
     allocation.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     checkVk(vkAllocateMemory(device_, &allocation, nullptr, &memory), "vkAllocateMemory");
+    trackAllocation(allocation);
     checkVk(vkBindBufferMemory(device_, buffer, memory, 0), "vkBindBufferMemory");
     checkVk(vkMapMemory(device_, memory, 0, VK_WHOLE_SIZE, 0, mapped), "vkMapMemory");
   }
@@ -1469,6 +1544,7 @@ private:
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     checkVk(vkAllocateMemory(device_, &allocation, nullptr, &memory),
             "vkAllocateMemory");
+    trackAllocation(allocation);
     checkVk(vkBindBufferMemory(device_, buffer, memory, 0),
             "vkBindBufferMemory");
   }
@@ -2248,6 +2324,11 @@ private:
   uint32_t timestampValidBits_ = 64;
   double timestampPeriodNs_ = 1.0;
   std::string deviceName_;
+  // Bytes this renderer allocated with vkAllocateMemory, per memory heap,
+  // and each allocation's heap and size in creation order.
+  std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS> allocatedHeapBytes_{};
+  std::vector<std::pair<uint32_t, VkDeviceSize>> allocations_;
+  bool memoryBudgetSupported_ = false;
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkFormat surfaceFormat_ = VK_FORMAT_UNDEFINED;
   VkFormat depthFormat_ = VK_FORMAT_D32_SFLOAT;
@@ -2896,6 +2977,7 @@ int main(int argc, char **argv) {
                            ? validationStats.logPath().filename().string()
                            : std::string("none"))
                    << '\n'
+                   << "# " << renderer.memoryReport("vram_") << '\n'
                    << "step,simulation_time_sec,dt,max_speed,cfl,"
                       "fluid_volume,fluid_volume_loss_percent,"
                       "fluid_density_ratio,column_volume,"
@@ -2946,6 +3028,7 @@ int main(int argc, char **argv) {
                            ? validationStats.logPath().filename().string()
                            : std::string("none"))
                    << '\n'
+                   << "# " << renderer.memoryReport("vram_") << '\n'
                    << "frame,dt,host_frame_ms,gpu_frame_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << gpuPassName(pass, renderMode)
@@ -2975,6 +3058,7 @@ int main(int argc, char **argv) {
     MSG message{};
     bool running = true;
     uint32_t benchmarkStep = 0;
+    uint32_t skippedPreviewFrames = 0;
     while (running) {
       if (!benchmark || benchmarkVisible || sustainedPreviewBenchmark) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -3086,7 +3170,18 @@ int main(int argc, char **argv) {
         }
       }
       const auto stepStart = std::chrono::steady_clock::now();
-      renderer.draw(stepDt);
+      const bool submitted = renderer.draw(stepDt);
+      if (sustainedPreviewBenchmark && !submitted) {
+        // Nothing ran on the GPU, so the timestamps still hold the previous
+        // frame: do not record this frame.
+        ++skippedPreviewFrames;
+        if (skippedPreviewFrames > 10U * benchmarkSteps) {
+          throw std::runtime_error(
+              "Preview benchmark: swapchain stayed out of date "
+              "(window minimized or display off?).");
+        }
+        continue;
+      }
       if (benchmark && !sustainedPreviewBenchmark) {
         benchmarkSimulatedTime += stepDt;
       }
@@ -3411,6 +3506,17 @@ int main(int argc, char **argv) {
         frames = 0;
         fpsStart = now;
       }
+    }
+    if (benchmarkCsv.is_open()) {
+      if (sustainedPreviewBenchmark) {
+        benchmarkCsv << "# skipped_out_of_date_frames="
+                     << skippedPreviewFrames << '\n';
+      }
+      benchmarkCsv << "# " << renderer.memoryReport("vram_end_") << '\n';
+      benchmarkCsv.flush();
+    }
+    if (benchmark) {
+      std::cout << "GPU memory: " << renderer.memoryReport("") << '\n';
     }
   } catch (const std::exception &error) {
     finishValidation();
