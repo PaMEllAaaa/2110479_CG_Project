@@ -31,7 +31,7 @@ layout(std140, binding = 2) uniform SimParams {
     float previous_dt;    // previous simulation step size
     uint method;          // bit 0: temporal, bit 1: poly6, bit 2: phase pressure
     float phase_reference_mass;
-    uint padding0;
+    uint flags;           // bit 0: density correction
 } params;
 
 float spatial_transfer_weight(vec3 fraction, ivec3 corner) {

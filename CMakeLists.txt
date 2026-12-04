@@ -151,6 +151,9 @@ set(CG_SIMULATION_SHADER_SOURCES
     shaders/compute/velocity_projection.comp
     shaders/compute/velocity_extrapolate_layer1.comp
     shaders/compute/velocity_extrapolate_layer2.comp
+    shaders/compute/density_rhs.comp
+    shaders/compute/density_jacobi.comp
+    shaders/compute/density_apply.comp
     shaders/compute/surface_clear.comp
     shaders/compute/surface_splat.comp
     shaders/compute/surface_blur.comp

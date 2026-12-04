@@ -1,0 +1,98 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "obstacles.glsl"
+
+// Density correction, step 3 of 3: move each particle by d = -grad(q),
+// sampled from the MAC faces with the same staggered trilinear weights as
+// G2P. Only positions change; velocities are left alone, so the correction
+// adds no momentum (as in Kugelstadt et al. 2019, "Implicit density
+// projection for volume conserving liquids"). The step is capped at one
+// cell, and a move that would leave the fluid domain or enter an
+// obstacle is skipped.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 3) readonly buffer QBuffer {
+    float q[];
+};
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+int flatten(ivec3 cell) {
+    return cell.x + cell.y * params.grid_size_x +
+           cell.z * params.grid_size_x * params.grid_size_y;
+}
+
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(params.grid_size_x, params.grid_size_y,
+                                    params.grid_size_z)));
+}
+
+ivec3 axisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
+
+vec3 componentOffset(int axis) {
+    if (axis == 0) return vec3(1.0, 0.5, 0.5);
+    if (axis == 1) return vec3(0.5, 1.0, 0.5);
+    return vec3(0.5, 0.5, 1.0);
+}
+
+// Displacement on the face between `cell` and its +axis neighbour.
+float faceDisplacement(ivec3 cell, int axis) {
+    ivec3 neighbor = cell + axisOffset(axis);
+    if (!inBounds(cell) || !inBounds(neighbor)) return 0.0;
+    int index = flatten(cell);
+    int neighbor_index = flatten(neighbor);
+    uint type = cell_type[index];
+    uint neighbor_type = cell_type[neighbor_index];
+    if (type == 2u || neighbor_type == 2u) return 0.0;
+    if (type != 1u && neighbor_type != 1u) return 0.0;
+    float q_here = type == 1u ? q[index] : 0.0;
+    float q_there = neighbor_type == 1u ? q[neighbor_index] : 0.0;
+    return -(q_there - q_here) / params.grid_spacing;
+}
+
+void main() {
+    uint particle_index = gl_GlobalInvocationID.x;
+    if (particle_index >= params.particle_count) return;
+    vec3 position = particles[particle_index].position;
+    vec3 displacement = vec3(0.0);
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 grid_position =
+            position / params.grid_spacing - componentOffset(axis);
+        ivec3 base = ivec3(floor(grid_position));
+        vec3 f = grid_position - vec3(base);
+        float value = 0.0;
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    float w = (x == 0 ? 1.0 - f.x : f.x) *
+                              (y == 0 ? 1.0 - f.y : f.y) *
+                              (z == 0 ? 1.0 - f.z : f.z);
+                    value += w * faceDisplacement(base + ivec3(x, y, z),
+                                                  axis);
+                }
+            }
+        }
+        displacement[axis] = value;
+    }
+    float limit = 1.0 * params.grid_spacing;
+    float length_d = length(displacement);
+    if (length_d > limit) displacement *= limit / length_d;
+
+    float boundary = params.grid_spacing + 0.001;
+    vec3 max_bounds = vec3(params.grid_size_x, params.grid_size_y,
+                           params.grid_size_z) * params.grid_spacing -
+                      vec3(boundary);
+    vec3 moved = clamp(position + displacement, vec3(boundary), max_bounds);
+    if (!insideObstacle(moved)) {
+        particles[particle_index].position = moved;
+    }
+}

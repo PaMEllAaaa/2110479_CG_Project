@@ -222,7 +222,7 @@ struct SimulationParameters {
   float previousDt;
   uint32_t method;
   float phaseReferenceMass;
-  uint32_t padding0;
+  uint32_t flags;  // bit 0: density correction
 };
 static_assert(sizeof(SimulationParameters) == 48);
 
@@ -267,11 +267,13 @@ const char *simulationMethodName(SimulationMethod method) {
 
 constexpr float kGravity = 9.8F;
 constexpr size_t kDensitySliceCount = 16;
-constexpr uint32_t kGpuTimestampQueryCount = 18;
-constexpr uint32_t kComputeTimestampQueryCount = 12;
-constexpr size_t kGpuPassTimingCount = 17;
-constexpr size_t kGpuFrameTimingIndex = 16;
-constexpr size_t kGpuPassGroupCount = 6;
+constexpr uint32_t kGpuTimestampQueryCount = 19;
+constexpr uint32_t kComputeTimestampQueryCount = 13;
+constexpr size_t kGpuPassTimingCount = 18;
+constexpr size_t kGpuFrameTimingIndex = 17;
+constexpr size_t kGpuPassGroupCount = 7;
+// Jacobi iterations of the density-correction solve (see density_*.comp).
+constexpr uint32_t kDensityCorrectionIterations = 20;
 constexpr uint32_t kSustainedPreviewWarmupFrames = 120;
 constexpr float kSustainedPreviewDt = 1.0F / 60.0F;
 enum GpuPassIndex : size_t {
@@ -279,22 +281,24 @@ enum GpuPassIndex : size_t {
   kP2GBinPass = 1,
   kP2GGatherPass = 2,
   kGridNormalizePass = 3,
-  kDivergencePass = 4,
-  kPressureClearPass = 5,
-  kJacobiPass = 6,
-  kProjectionPass = 7,
-  kG2PPass = 8,
-  kAdvectionPass = 9,
+  kDensityCorrectionPass = 4,
+  kDivergencePass = 5,
+  kPressureClearPass = 6,
+  kJacobiPass = 7,
+  kProjectionPass = 8,
+  kG2PPass = 9,
+  kAdvectionPass = 10,
 };
 constexpr std::array<const char *, kGpuPassTimingCount> kGpuPassNames{
-    "grid_clear", "p2g_bin", "p2g_gather", "grid_normalize", "divergence",
+    "grid_clear", "p2g_bin", "p2g_gather", "grid_normalize",
+    "density_correction", "divergence",
     "pressure_clear", "jacobi", "projection", "g2p", "advection",
     "surface_clear", "surface_splat", "surface_blur", "surface_extract",
     "environment_draw", "surface_draw", "total_frame"};
-constexpr size_t kSurfaceDrawPassIndex = 15;
+constexpr size_t kSurfaceDrawPassIndex = 16;
 constexpr std::array<const char *, kGpuPassGroupCount> kGpuPassGroupNames{
     "p2g", "grid_operations", "pressure_solve", "projection", "g2p",
-    "advection"};
+    "advection", "density_correction"};
 
 const char *gpuPassName(size_t index, RenderMode renderMode) {
   if (index == kSurfaceDrawPassIndex &&
@@ -314,6 +318,7 @@ std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
       passTimes[kProjectionPass],
       passTimes[kG2PPass],
       passTimes[kAdvectionPass],
+      passTimes[kDensityCorrectionPass],
   };
 }
 // Owns the Win32 Vulkan surface, swapchain, dynamic-rendering pipeline, and point buffer.
@@ -334,6 +339,11 @@ public:
     validationStats_ = validationStats;
     damBreakScene_ = damBreakBenchmark;
     clampDt_ = !damBreakBenchmark;
+    char densityValue[8]{};
+    if (GetEnvironmentVariableA("CG_DENSITY_CORRECTION", densityValue,
+                                sizeof(densityValue)) > 0) {
+      densityCorrection_ = std::string(densityValue) != "0";
+    }
     particleCount_ = particleCount;
     gridResolution_ = gridResolution;
     pressureIterations_ = pressureIterations;
@@ -450,18 +460,20 @@ public:
     dispatchPass(commandBuffer_, passPipelines_[3], particleSet_, cellGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 4);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups);
+    recordDensityCorrection(cellGroups, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 5);
+    dispatchPass(commandBuffer_, passPipelines_[4], particleSet_, cellGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 6);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[5], particleSet_, cellGroups);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 6);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 7);
     computeBarrier(commandBuffer_);
     for (uint32_t iteration = 0; iteration < pressureIterations_; ++iteration) {
       const VkDescriptorSet set = (iteration & 1U) ? pressureSetB_ : particleSet_;
       dispatchPass(commandBuffer_, passPipelines_[6], set, cellGroups);
       computeBarrier(commandBuffer_);
     }
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 7);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 8);
     const VkDescriptorSet finalPressure =
         (pressureIterations_ & 1U) ? pressureSetB_ : particleSet_;
     dispatchPass(commandBuffer_, passPipelines_[7], finalPressure, cellGroups);
@@ -474,13 +486,13 @@ public:
                    passPipelines_[extrapolationPipelineBase_ + layer],
                    particleSet_, cellGroups);
     }
-    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 8);
-    computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 9);
     computeBarrier(commandBuffer_);
-    dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, particleGroups);
+    dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups);
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 10);
+    computeBarrier(commandBuffer_);
+    dispatchPass(commandBuffer_, passPipelines_[9], particleSet_, particleGroups);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
     computeBarrier(commandBuffer_);
 
     if (renderEnabled_) {
@@ -489,19 +501,19 @@ public:
         const uint32_t surfaceCubeGroups = (surfaceCubeCount_ + 127U) / 128U;
         dispatchPass(commandBuffer_, passPipelines_[10], particleSet_,
                      surfaceGroups);
-        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 11);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
         computeBarrier(commandBuffer_);
         dispatchPass(commandBuffer_, passPipelines_[11], particleSet_,
                      particleGroups);
-        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 12);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
         computeBarrier(commandBuffer_);
         dispatchPass(commandBuffer_, passPipelines_[12], particleSet_,
                      surfaceGroups);
-        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 13);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 14);
         computeBarrier(commandBuffer_);
         dispatchPass(commandBuffer_, passPipelines_[13], particleSet_,
                      surfaceCubeGroups);
-        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 14);
+        writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 15);
 
         VkBufferMemoryBarrier2 surfaceBarriers[2]{};
         const VkBuffer surfaceBuffers[] = {
@@ -535,7 +547,7 @@ public:
         surfaceDependency.pBufferMemoryBarriers = surfaceBarriers;
         vkCmdPipelineBarrier2(commandBuffer_, &surfaceDependency);
       } else {
-        for (uint32_t query = 11; query <= 14; ++query) {
+        for (uint32_t query = 12; query <= 15; ++query) {
           writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, query);
         }
       }
@@ -647,7 +659,7 @@ public:
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &environmentBuffer_,
                            &environmentOffset);
     vkCmdDraw(commandBuffer_, environmentVertexCount_, 1, 0, 0);
-    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 15);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 16);
 
     if (renderMode_ == RenderMode::Surface) {
       vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -668,7 +680,7 @@ public:
       vkCmdDraw(commandBuffer_, static_cast<uint32_t>(particleCount_), 1, 0,
                 0);
     }
-    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 16);
+    writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 17);
     // The ImGui panel is drawn after the timed passes, inside the same
     // dynamic-rendering scope; benchmark modes never set an overlay.
     if (overlay_) overlay_(commandBuffer_);
@@ -712,7 +724,7 @@ public:
     }
     if (profilingEnabled_) {
       writeTimestamp(VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-                     renderEnabled_ ? 17 : 11);
+                     renderEnabled_ ? 18 : 12);
     }
     checkVk(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 
@@ -808,6 +820,14 @@ public:
   // Interactive preview: false passes dt straight through (CFL-driven step),
   // true clamps it to the real-time range [1/500, 1/30] s.
   void setClampDt(bool clamp) { clampDt_ = clamp; }
+
+  bool densityCorrection() const { return densityCorrection_; }
+  // Takes effect from the next step; no reset needed.
+  void setDensityCorrection(bool enabled) {
+    densityCorrection_ = enabled;
+    static_cast<SimulationParameters *>(mappedParameters_)->flags =
+        enabled ? 1U : 0U;
+  }
 
   // Records extra draw commands inside the frame's dynamic-rendering scope.
   void setOverlay(std::function<void(VkCommandBuffer)> overlay) {
@@ -906,7 +926,7 @@ public:
     };
 
     GpuTimings timings;
-    const uint32_t passCount = renderEnabled_ ? 16U : 10U;
+    const uint32_t passCount = renderEnabled_ ? 17U : 11U;
     for (uint32_t pass = 0; pass < passCount; ++pass) {
       timings.passTimesMs[pass] = elapsedMilliseconds(pass, pass + 1U);
     }
@@ -1485,7 +1505,8 @@ private:
          static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
          static_cast<int32_t>(resolution), 0U,
          static_cast<uint32_t>(particleCount_), previousDt_,
-         static_cast<uint32_t>(method_), phaseReferenceMass_, 0U};
+         static_cast<uint32_t>(method_), phaseReferenceMass_,
+         densityCorrection_ ? 1U : 0U};
   }
 
   // Fills the particle buffer with the dam-break block or the random cube.
@@ -1743,10 +1764,15 @@ private:
     const size_t namedPipelineCount =
         renderEnabled_ && renderMode_ == RenderMode::Surface ? 14U : 10U;
     // Velocity extrapolation passes always follow the named passes.
+    // Then the three density-correction passes.
     const char *extrapolationNames[] = {"velocity_extrapolate_layer1.comp",
-                                        "velocity_extrapolate_layer2.comp"};
+                                        "velocity_extrapolate_layer2.comp",
+                                        "density_rhs.comp",
+                                        "density_jacobi.comp",
+                                        "density_apply.comp"};
     extrapolationPipelineBase_ = namedPipelineCount;
-    passPipelines_.resize(namedPipelineCount + 2U);
+    densityPipelineBase_ = namedPipelineCount + 2U;
+    passPipelines_.resize(namedPipelineCount + 5U);
     for (size_t i=0;i<passPipelines_.size();++i) {
       const char *name = i < namedPipelineCount
                              ? names[i]
@@ -1761,6 +1787,33 @@ private:
       vkDestroyShaderModule(device_,module,nullptr);
       checkVk(result,"vkCreateComputePipelines");
     }
+  }
+
+  // Density correction (position-only, both methods): over-density per
+  // fluid cell -> Jacobi solve of -lap(q) = s in the pressure buffers ->
+  // move particles by -grad(q). Runs after P2G so the cell counts are
+  // current, and before the velocity divergence pass, which overwrites the
+  // divergence buffer and clears the pressure buffers again.
+  void recordDensityCorrection(uint32_t cellGroups, uint32_t particleGroups) {
+    if (!densityCorrection_ || lastDt_ <= 0.0F) return;
+    dispatchPass(commandBuffer_, passPipelines_[densityPipelineBase_],
+                 particleSet_, cellGroups);
+    // pressure_clear zeroes both q buffers.
+    dispatchPass(commandBuffer_, passPipelines_[5], particleSet_, cellGroups);
+    computeBarrier(commandBuffer_);
+    for (uint32_t iteration = 0; iteration < kDensityCorrectionIterations;
+         ++iteration) {
+      const VkDescriptorSet set =
+          (iteration & 1U) ? pressureSetB_ : particleSet_;
+      dispatchPass(commandBuffer_, passPipelines_[densityPipelineBase_ + 1U],
+                   set, cellGroups);
+      computeBarrier(commandBuffer_);
+    }
+    const VkDescriptorSet finalQ =
+        (kDensityCorrectionIterations & 1U) ? pressureSetB_ : particleSet_;
+    dispatchPass(commandBuffer_, passPipelines_[densityPipelineBase_ + 2U],
+                 finalQ, particleGroups);
+    computeBarrier(commandBuffer_);
   }
 
   void dispatchPass(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet set, uint32_t groups) {
@@ -2251,6 +2304,9 @@ private:
   VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
   std::vector<VkPipeline> passPipelines_;
   size_t extrapolationPipelineBase_ = 0;
+  size_t densityPipelineBase_ = 0;
+  // Position-only density correction; CG_DENSITY_CORRECTION=0 turns it off.
+  bool densityCorrection_ = true;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;
   VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
   VkSemaphore imageAvailable_ = VK_NULL_HANDLE;
@@ -2827,6 +2883,12 @@ int main(int argc, char **argv) {
                    << ",grid_v0=" << initialEstimatedVolume
                    << ",phase_field_v0=" << initialPhaseFieldVolume
                    << ",fluid_volume_v0=" << initialFluidVolume
+                   << ",density_correction="
+                   << (renderer.densityCorrection() ? "on" : "off")
+                   << ",density_correction_iterations="
+                   << (renderer.densityCorrection()
+                           ? kDensityCorrectionIterations
+                           : 0U)
                    << ",validation_layer="
                    << ValidationStats::stateName(validationStats.state())
                    << ",validation_log="
@@ -2960,6 +3022,10 @@ int main(int argc, char **argv) {
           nextDamBreak = false;
         }
         resetRequested = ImGui::Button("Reset simulation");
+        bool densityCorrection = renderer.densityCorrection();
+        if (ImGui::Checkbox("Density correction", &densityCorrection)) {
+          renderer.setDensityCorrection(densityCorrection);
+        }
         ImGui::SeparatorText("Time step");
         ImGui::Checkbox("CFL-driven step", &previewCflDriven);
         ImGui::BeginDisabled(!previewCflDriven);
