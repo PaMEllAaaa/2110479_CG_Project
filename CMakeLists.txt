@@ -119,6 +119,8 @@ set(CG_SIMULATION_SHADER_SOURCES
     shaders/pressure_clear.comp
     shaders/pressure_jacobi.comp
     shaders/velocity_projection.comp
+    shaders/velocity_extrapolate_layer1.comp
+    shaders/velocity_extrapolate_layer2.comp
     shaders/surface_clear.comp
     shaders/surface_splat.comp
     shaders/surface_blur.comp
@@ -140,6 +142,7 @@ foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${CG_SHADER_SOURCE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.glsl"
                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/obstacles.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/velocity_extrapolate.glsl"
         VERBATIM
     )
     list(APPEND CG_SIMULATION_SHADER_OUTPUTS "${CG_SHADER_OUTPUT}")

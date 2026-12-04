@@ -24,7 +24,14 @@ void main() {
     if (particle_index >= params.particle_count) return;
 
     float spacing = 1.0 / float(surface_resolution);
-    vec3 grid_position = particles[particle_index].position / spacing - 0.5;
+    // Re-sync ST-FLIP particles (per-particle time residual) to the frame
+    // time before building the surface; zero residual for standard FLIP.
+    vec3 synced_position = clamp(
+        particles[particle_index].position +
+            particles[particle_index].time_coord *
+                particles[particle_index].velocity,
+        vec3(0.0), vec3(1.0));
+    vec3 grid_position = synced_position / spacing - 0.5;
     ivec3 base_cell = ivec3(floor(grid_position));
     vec3 fraction = fract(grid_position);
 

@@ -34,13 +34,13 @@ vec3 componentOffset(int axis) {
     return vec3(0.5, 0.5, 1.0);
 }
 
-bool isFluidFace(ivec3 cell, int axis) {
+// Any face between two non-solid cells. Air faces next to the fluid hold
+// extrapolated velocities (velocity_extrapolate_layer*.comp).
+bool isOpenFace(ivec3 cell, int axis) {
     ivec3 neighbor = cell + axisOffset(axis);
     if (!inBounds(cell) || !inBounds(neighbor)) return false;
-    uint current_type = cell_type[getGridIndex(cell)];
-    uint neighbor_type = cell_type[getGridIndex(neighbor)];
-    return current_type != 2u && neighbor_type != 2u &&
-           (current_type == 1u || neighbor_type == 1u);
+    return cell_type[getGridIndex(cell)] != 2u &&
+           cell_type[getGridIndex(neighbor)] != 2u;
 }
 
 void main() {
@@ -61,7 +61,7 @@ void main() {
                 for (int x = 0; x < 2; ++x) {
                     ivec3 corner = ivec3(x, y, z);
                     ivec3 cell = base_cell + corner;
-                    if (!isFluidFace(cell, axis)) continue;
+                    if (!isOpenFace(cell, axis)) continue;
                     float weight =
                         spatial_transfer_weight(fraction, corner);
                     int grid_index = getGridIndex(cell);
@@ -82,5 +82,5 @@ void main() {
 
     vec3 flip_velocity = particles[index].velocity +
                          pic_velocity - pre_force_velocity;
-    particles[index].velocity = mix(pic_velocity, flip_velocity, 0.95);
+    particles[index].velocity = mix(pic_velocity, flip_velocity, 0.98);
 }

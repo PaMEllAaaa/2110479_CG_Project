@@ -18,7 +18,12 @@ layout(push_constant) uniform Camera {
 layout(location = 0) out vec3 point_color;
 
 void main() {
-    vec3 position = particles[gl_VertexIndex].position.xyz;
+    // velocity.w holds the ST-FLIP time residual: re-sync the particle to the
+    // shared frame time so all rendered particles share one time instant.
+    Particle particle = particles[gl_VertexIndex];
+    vec3 position = clamp(particle.position.xyz +
+                              particle.velocity.w * particle.velocity.xyz,
+                          vec3(0.0), vec3(1.0));
     point_color = vec3(0.30, 0.75, 1.0);
 
     vec3 centered = position - vec3(0.5);
