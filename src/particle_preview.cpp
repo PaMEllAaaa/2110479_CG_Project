@@ -323,6 +323,118 @@ std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
       passTimes[kDensityCorrectionPass],
   };
 }
+// Memory-traffic model of one simulation step (tools/bandwidth_model.py has
+// the same model and the full description; keep the two in sync). Each
+// dispatch counts the footprint of the buffers it touches: an element read
+// counts once, written once, read-modify-write twice, a particle access the
+// whole 32-byte struct. Cached re-reads inside a dispatch (P2G neighbour
+// bins, RK3 sub-steps) are not counted, so bytes / GPU time is a lower bound
+// on the rate the kernels move data, not DRAM traffic.
+constexpr const char *kTrafficModelVersion = "footprint-v1";
+struct StepTrafficModel {
+  std::array<double, kGpuPassGroupCount> groupBytes{};
+  double hostVisibleBytes = 0.0;  // mapped buffers: system RAM on the 4060
+  double deviceLocalBytes = 0.0;  // P2G bin buffers in VRAM
+  double totalBytes() const { return hostVisibleBytes + deviceLocalBytes; }
+};
+
+StepTrafficModel stepTrafficModel(size_t particles, uint32_t cells,
+                                  uint32_t jacobiIterations,
+                                  bool densityCorrection) {
+  const double n = static_cast<double>(particles);
+  const double c = static_cast<double>(cells);
+  const double p = 32.0 * n;   // particle buffer
+  const double vec = 16.0 * c; // one vec3 grid buffer (std430)
+  const double sc = 4.0 * c;   // one scalar grid buffer
+  constexpr double extrapolationLayers = 2.0;
+  const double gridClearHost = 2.0 * sc + 2.0 * vec;
+  const double gridClearDevice = sc;
+  const double binHost = p + 3.0 * sc;
+  const double binDevice = 2.0 * sc + 20.0 * n;
+  const double gatherHost = p + sc + 2.0 * vec;
+  const double gatherDevice = sc + 20.0 * n;
+  const double normalizeHost = 3.0 * sc + 4.0 * vec;
+  const double divergenceHost = vec + 2.0 * sc;
+  const double pressureClearHost = 2.0 * sc;
+  const double jacobiHost = jacobiIterations * (4.0 * sc + vec);
+  const double projectionHost =
+      (2.0 * sc + 3.0 * vec) + extrapolationLayers * (sc + 4.0 * vec);
+  const double g2pHost = 2.0 * vec + sc + 2.0 * p;
+  const double advectionHost = vec + sc + 2.0 * p;
+  const double densityHost =
+      densityCorrection
+          ? 7.0 * sc + kDensityCorrectionIterations * 4.0 * sc + 2.0 * p
+          : 0.0;
+  StepTrafficModel model;
+  model.groupBytes = {
+      binHost + binDevice + gatherHost + gatherDevice,
+      gridClearHost + gridClearDevice + normalizeHost + divergenceHost,
+      pressureClearHost + jacobiHost,
+      projectionHost,
+      g2pHost,
+      advectionHost,
+      densityHost,
+  };
+  model.hostVisibleBytes = gridClearHost + binHost + gatherHost +
+                           normalizeHost + divergenceHost +
+                           pressureClearHost + jacobiHost + projectionHost +
+                           g2pHost + advectionHost + densityHost;
+  model.deviceLocalBytes = gridClearDevice + binDevice + gatherDevice;
+  return model;
+}
+
+// CSV comment fields describing the traffic model of this run.
+std::string trafficModelReport(const StepTrafficModel &model) {
+  std::ostringstream out;
+  out << std::setprecision(12) << "bandwidth_model=" << kTrafficModelVersion
+      << ",model_step_bytes=" << model.totalBytes()
+      << ",model_host_visible_bytes=" << model.hostVisibleBytes
+      << ",model_device_local_bytes=" << model.deviceLocalBytes;
+  for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+    out << ",model_" << kGpuPassGroupNames[group]
+        << "_bytes=" << model.groupBytes[group];
+  }
+  return out.str();
+}
+
+// Header names of the bandwidth and throughput columns.
+void writeBandwidthHeader(std::ostream &out) {
+  out << ",particle_throughput_Mparticles_per_s,effective_bandwidth_GBps";
+  for (const char *groupName : kGpuPassGroupNames) {
+    out << ',' << groupName << "_effective_GBps";
+  }
+}
+
+// Values for writeBandwidthHeader(). Throughput is particles per GPU frame
+// time; effective bandwidth divides the model's bytes by the simulation
+// passes' GPU time (whole step, and per group). NA where a group did not run.
+void writeBandwidthColumns(
+    std::ostream &out, const StepTrafficModel &model, size_t particles,
+    double gpuFrameMs,
+    const std::array<double, kGpuPassGroupCount> &groupMs) {
+  double simulationMs = 0.0;
+  double simulationBytes = 0.0;
+  for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+    if (groupMs[group] > 0.0) {
+      simulationMs += groupMs[group];
+      simulationBytes += model.groupBytes[group];
+    }
+  }
+  out << ',' << static_cast<double>(particles) / (gpuFrameMs * 1.0e3);
+  if (simulationMs > 0.0) {
+    out << ',' << simulationBytes / (simulationMs * 1.0e6);
+  } else {
+    out << ",NA";
+  }
+  for (size_t group = 0; group < kGpuPassGroupCount; ++group) {
+    if (groupMs[group] > 0.0 && model.groupBytes[group] > 0.0) {
+      out << ',' << model.groupBytes[group] / (groupMs[group] * 1.0e6);
+    } else {
+      out << ",NA";
+    }
+  }
+}
+
 // Owns the Win32 Vulkan surface, swapchain, dynamic-rendering pipeline, and point buffer.
 class PointRenderer {
 public:
@@ -809,6 +921,29 @@ public:
     return estimator.measure(particleCount_, [particles](size_t index) {
       return particles[index].position;
     });
+  }
+  // Mean kinetic and potential energy per unit mass (J/kg) of the particles
+  // after the last completed step; equal-mass particles, potential measured
+  // from the floor (the top of the one-cell wall). Same timing rule as
+  // measureFluidVolume().
+  struct ParticleEnergy {
+    double kinetic = 0.0;
+    double potential = 0.0;
+  };
+  ParticleEnergy measureParticleEnergy() const {
+    const auto *particles = static_cast<const Particle *>(mappedParticles_);
+    const double floorY = 1.0 / static_cast<double>(gridResolution_);
+    double kinetic = 0.0;
+    double potential = 0.0;
+    for (size_t i = 0; i < particleCount_; ++i) {
+      const auto &v = particles[i].velocity;
+      kinetic += 0.5 * (static_cast<double>(v[0]) * v[0] +
+                        static_cast<double>(v[1]) * v[1] +
+                        static_cast<double>(v[2]) * v[2]);
+      potential += kGravity * (particles[i].position[1] - floorY);
+    }
+    const double count = static_cast<double>(particleCount_);
+    return {kinetic / count, potential / count};
   }
   uint32_t gridResolution() const { return gridResolution_; }
   uint32_t pressureIterations() const { return pressureIterations_; }
@@ -2823,7 +2958,10 @@ int main(int argc, char **argv) {
                       "loss_vs_analytic_initial_volume),"
                       "legacy_volume_metric=occupied-cell-density-estimate,"
                       "divergence_metric=fluid-cell-rms-before-after-projection,"
-                      "bandwidth=estimated-model\n";
+                      "energy_metric=particle-mean-per-unit-mass("
+                      "potential_from_floor;kinetic_energy_loss="
+                      "(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),"
+                      "bandwidth=footprint-model-over-gpu-time\n";
     }
     benchmarkCsv << std::setprecision(9);
   }
@@ -2937,6 +3075,11 @@ int main(int argc, char **argv) {
     double initialPhaseFieldVolume = 0.0;
     double initialFluidVolume = 0.0;
     double maxFluidVolumeLossPercent = 0.0;
+    double initialMechanicalEnergy = 0.0;
+    double initialPotentialEnergy = 0.0;
+    const StepTrafficModel trafficModel = stepTrafficModel(
+        count, renderer.gridCellCount(), renderer.pressureIterations(),
+        renderer.densityCorrection());
     std::unique_ptr<FluidVolumeEstimator> fluidVolumeEstimator;
     double benchmarkSimulatedTime = 0.0;
     float benchmarkDt = 0.01F;
@@ -2959,6 +3102,14 @@ int main(int argc, char **argv) {
         throw std::runtime_error(
             "Initial voxelized fluid volume estimate is zero.");
       }
+      const PointRenderer::ParticleEnergy initialEnergy =
+          renderer.measureParticleEnergy();
+      initialMechanicalEnergy =
+          initialEnergy.kinetic + initialEnergy.potential;
+      initialPotentialEnergy = initialEnergy.potential;
+      if (initialMechanicalEnergy <= 0.0) {
+        throw std::runtime_error("Initial mechanical energy is zero.");
+      }
       benchmarkCsv << "# device=" << renderer.deviceName()
                    << ",method=" << simulationMethodName(simulationMethod)
                    << ",grid_v0=" << initialEstimatedVolume
@@ -2976,8 +3127,10 @@ int main(int argc, char **argv) {
                    << (validationEnabled
                            ? validationStats.logPath().filename().string()
                            : std::string("none"))
-                   << '\n'
+                   << ",energy_e0=" << initialMechanicalEnergy
+                   << ",energy_pe0=" << initialPotentialEnergy << '\n'
                    << "# " << renderer.memoryReport("vram_") << '\n'
+                   << "# " << trafficModelReport(trafficModel) << '\n'
                    << "step,simulation_time_sec,dt,max_speed,cfl,"
                       "fluid_volume,fluid_volume_loss_percent,"
                       "fluid_density_ratio,column_volume,"
@@ -2995,7 +3148,9 @@ int main(int argc, char **argv) {
                       "pre_projection_divergence_rms,"
                       "post_projection_divergence_rms,"
                       "divergence_reduction_percent,"
-                      "estimated_memory_bandwidth_GBps,"
+                      "kinetic_energy,potential_energy,mechanical_energy,"
+                      "kinetic_energy_loss_percent,"
+                      "mechanical_energy_loss_percent,"
                       "gpu_frame_time_ms,host_wall_time_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << gpuPassName(pass, renderMode)
@@ -3004,6 +3159,7 @@ int main(int argc, char **argv) {
       for (const char *groupName : kGpuPassGroupNames) {
         benchmarkCsv << ',' << groupName << "_gpu_ms";
       }
+      writeBandwidthHeader(benchmarkCsv);
       for (size_t slice = 0; slice < kDensitySliceCount; ++slice) {
         benchmarkCsv << ",slice_particles_y_" << slice;
       }
@@ -3029,6 +3185,7 @@ int main(int argc, char **argv) {
                            : std::string("none"))
                    << '\n'
                    << "# " << renderer.memoryReport("vram_") << '\n'
+                   << "# " << trafficModelReport(trafficModel) << '\n'
                    << "frame,dt,host_frame_ms,gpu_frame_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
         benchmarkCsv << ',' << gpuPassName(pass, renderMode)
@@ -3037,6 +3194,7 @@ int main(int argc, char **argv) {
       for (const char *groupName : kGpuPassGroupNames) {
         benchmarkCsv << ',' << groupName << "_gpu_ms";
       }
+      writeBandwidthHeader(benchmarkCsv);
       benchmarkCsv << ",validation_errors,validation_warnings\n";
       benchmarkCsv.flush();
     }
@@ -3218,6 +3376,8 @@ int main(int argc, char **argv) {
           benchmarkCsv << ',' << timings.groupTimesMs[group];
           gpuPassGroupSamples[group].push_back(timings.groupTimesMs[group]);
         }
+        writeBandwidthColumns(benchmarkCsv, trafficModel, count,
+                              timings.frameTimeMs, timings.groupTimesMs);
         writeValidationColumns(benchmarkCsv, validationStats);
         benchmarkCsv << '\n';
         if (!benchmarkCsv) {
@@ -3299,21 +3459,18 @@ int main(int argc, char **argv) {
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - stepStart)
                 .count();
-        constexpr double estimatedGatherCandidateVisitsPerParticle = 54.0;
-        constexpr double estimatedBytesPerGatherCandidate = 36.0;
-        constexpr double estimatedBytesPerParticle =
-            208.0 + estimatedGatherCandidateVisitsPerParticle *
-                        estimatedBytesPerGatherCandidate;
-        constexpr double estimatedBaseBytesPerCell = 272.0;
-        constexpr double estimatedBytesPerJacobiCellIteration = 60.0;
-        const double estimatedBytes =
-            static_cast<double>(count) * estimatedBytesPerParticle +
-            static_cast<double>(renderer.gridCellCount()) *
-                (estimatedBaseBytesPerCell +
-                 renderer.pressureIterations() *
-                     estimatedBytesPerJacobiCellIteration);
-        const double estimatedBandwidthGBps =
-            estimatedBytes / (metrics.gpuFrameTimeMs * 1.0e6);
+        // Energy per unit mass. The kinetic-energy loss is the share of the
+        // potential energy released so far (E0 - PE) that is not kinetic
+        // energy now, i.e. what damping, impacts and the projection removed;
+        // NA until the fluid has released 0.1% of E0.
+        const PointRenderer::ParticleEnergy energy =
+            renderer.measureParticleEnergy();
+        const double mechanicalEnergy = energy.kinetic + energy.potential;
+        const double releasedEnergy =
+            initialMechanicalEnergy - energy.potential;
+        const double mechanicalEnergyLossPercent =
+            100.0 * (initialMechanicalEnergy - mechanicalEnergy) /
+            initialMechanicalEnergy;
         // Measured after host_wall_time_ms so the CPU-side metric does not
         // inflate the timing columns.
         const FluidVolumeEstimator::Result fluidVolume =
@@ -3350,7 +3507,15 @@ int main(int argc, char **argv) {
                      << metrics.preProjectionDivergenceRms << ','
                      << metrics.postProjectionDivergenceRms << ','
                      << metrics.divergenceReductionPercent << ','
-                     << estimatedBandwidthGBps << ','
+                     << energy.kinetic << ',' << energy.potential << ','
+                     << mechanicalEnergy << ',';
+        if (releasedEnergy > 1.0e-3 * initialMechanicalEnergy) {
+          benchmarkCsv << 100.0 * (releasedEnergy - energy.kinetic) /
+                              releasedEnergy;
+        } else {
+          benchmarkCsv << "NA";
+        }
+        benchmarkCsv << ',' << mechanicalEnergyLossPercent << ','
                      << metrics.gpuFrameTimeMs << ',' << hostWallTimeMs;
         for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
           benchmarkCsv << ',' << metrics.gpuPassTimesMs[pass];
@@ -3361,6 +3526,9 @@ int main(int argc, char **argv) {
           gpuPassGroupSamples[group].push_back(
               metrics.gpuPassGroupTimesMs[group]);
         }
+        writeBandwidthColumns(benchmarkCsv, trafficModel, count,
+                              metrics.gpuFrameTimeMs,
+                              metrics.gpuPassGroupTimesMs);
         for (const uint32_t sliceCount :
              metrics.verticalSliceParticleCounts) {
           benchmarkCsv << ',' << sliceCount;

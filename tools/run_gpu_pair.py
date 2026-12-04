@@ -36,7 +36,14 @@ def cfl_label(cfl):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--particles", type=int, default=50000)
-    parser.add_argument("--steps", type=int, default=600)
+    parser.add_argument(
+        "--steps",
+        type=int,
+        nargs="+",
+        default=[600],
+        help="Steps per run: one value, or one per --target-cfl value (so "
+        "high-CFL runs can stop at the same simulated time as low-CFL ones)",
+    )
     parser.add_argument(
         "--target-cfl",
         type=float,
@@ -94,7 +101,12 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
-    if args.steps < 1 or args.particles < 1 or args.jacobi < 1:
+    if len(args.steps) not in (1, len(args.target_cfl)):
+        parser.error("--steps needs one value or one per --target-cfl value")
+    steps_for = dict(zip(args.target_cfl,
+                         args.steps * len(args.target_cfl)
+                         if len(args.steps) == 1 else args.steps))
+    if min(args.steps) < 1 or args.particles < 1 or args.jacobi < 1:
         parser.error("particles, steps, and jacobi iterations must be positive")
     if any(cfl <= 0.0 for cfl in args.target_cfl):
         parser.error("--target-cfl must be positive")
@@ -117,7 +129,7 @@ def main():
     command = [Path(sys.executable).name, *sys.argv]
     params = {
         "particles": args.particles,
-        "steps": args.steps,
+        "steps": (args.steps[0] if len(args.steps) == 1 else args.steps),
         "target_cfl": (args.target_cfl[0] if len(args.target_cfl) == 1
                        else args.target_cfl),
         "grid": args.grid,
@@ -146,7 +158,7 @@ def main():
                     str(args.exe),
                     "--benchmark",
                     str(args.particles),
-                    str(args.steps),
+                    str(steps_for[cfl]),
                     str(cfl),
                     str(csv_path),
                     str(args.grid),
@@ -165,7 +177,7 @@ def main():
                         "method": method,
                         "target_cfl": cfl,
                         "repeat": repeat,
-                        "steps": args.steps,
+                        "steps": steps_for[cfl],
                         "returncode": result.returncode,
                     })
                 if csv_path.is_file():

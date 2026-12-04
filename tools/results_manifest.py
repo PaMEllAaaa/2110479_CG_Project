@@ -42,7 +42,10 @@ def _git(*args, cwd=None):
 def git_state(cwd=None):
     """Return commit, branch, and dirty state of the working tree."""
     status = _git("status", "--porcelain", "--untracked-files=no", cwd=cwd)
-    dirty_files = [line[3:] for line in status.splitlines()] if status else []
+    # _git strips the output, which eats the leading space of the first
+    # "XY path" line, so cut after the two status letters and strip.
+    dirty_files = ([line[2:].strip() for line in status.splitlines()]
+                   if status else [])
     return {
         "commit": _git("rev-parse", "HEAD", cwd=cwd),
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd),

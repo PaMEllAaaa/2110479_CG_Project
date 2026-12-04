@@ -266,11 +266,16 @@ build\Release\cg_particle_preview.exe --benchmark 50000 1800 0.1 results\_scratc
 The arguments are particle count, step count, target CFL, and CSV path. This
 mode creates no window or swapchain, adapts `dt` from the previous step's
 maximum particle speed and gravity, and records measured CFL, GPU timestamp
-duration, host wall time, occupied-cell volume estimate, estimated memory
-bandwidth, and fluid-cell RMS divergence before and after pressure projection.
+duration, host wall time, occupied-cell volume estimate, fluid-cell RMS
+divergence before and after pressure projection, kinetic and potential energy
+with `kinetic_energy_loss_percent`, particle throughput
+(`particle_throughput_Mparticles_per_s`) and effective memory bandwidth
+(`effective_bandwidth_GBps`, total and per pass group). `--benchmark-preview`
+CSVs carry the throughput and bandwidth columns too.
 Use a target CFL of `0.1` for flow-quality checks; larger values are stress
 tests and can cause substantial particle clustering. The bandwidth is a traffic
-model, not a hardware performance-counter measurement.
+model (`tools/bandwidth_model.py`: modelled bytes per step over GPU time, a
+lower bound), not a hardware performance-counter measurement.
 
 Use `--benchmark-visible` instead of `--benchmark` to show the same dam-break
 run with perspective projection, depth testing, environment geometry, and the
