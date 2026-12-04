@@ -55,6 +55,35 @@ python tools\results_manifest.py results\<exp>
 Re-running `results_manifest.py` on a folder keeps its existing commit, notes
 and parameters and refreshes the file list.
 
+## CFL sweep, density reference and speedup
+
+`run_gpu_pair.py` takes several `--target-cfl` values (files become
+`gpu_<tag>_cfl<value>_r<N>_<method>.csv`, with `0.25` written as `0p25`),
+`--methods standard` to run one method only, and `--keep-going` to record a
+crashed run in `manifest.json` (`params.failed_runs`) and carry on:
+
+```powershell
+python toolsun_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag sweep --target-cfl 1 2 5 8 10 --steps 600 --grid 40 --jacobi 40 --repeats 3 --keep-going
+python toolsun_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2
+```
+
+The analysis scripts write to the experiment's `derived/` folder (or `--out`)
+and print Markdown tables:
+
+| Script | Output |
+| --- | --- |
+| `tools/analyze_cfl_sweep.py <exp>` | `cfl_sweep_runs.csv`, `cfl_sweep_summary.csv`, `cfl_dt_vs_volume.svg`, `cfl_dt_vs_frame_time.svg`; max stable CFL and max CFL within 5% volume loss per method |
+| `tools/compare_density_to_reference.py --reference <ref r1> --reference <ref r2> <exp>` | `density_vs_reference_runs.csv`, `density_vs_reference_summary.csv`, per-run series in `density_vs_reference/`; noise floor from the extra reference repeats |
+| `tools/analyze_speedup.py <exp>` | `speedup_costs.csv`, `speedup_summary.csv`; ms per simulated second (host and GPU), ST-FLIP at its max stable CFL vs Standard at its max stable CFL, or `--candidate-cfl` / `--baseline-cfl` |
+
+All three compare the first 3 simulated seconds by default (`--window`),
+because after the dam break settles dt is capped at 0.1 s at every CFL. The
+stability rules and other definitions are in each script's docstring and in
+`docs/st_flip_experimental_log.md`, Section 10. Volume columns need CSVs
+written after commit `5e8634b`; older CSVs show `n/a`. Run the scripts after
+all runs have finished: a run that is still being written counts as stopped
+early.
+
 ## Size
 
 CSVs are plain text in git (the largest is about 0.5 MB, a 24-run sweep about

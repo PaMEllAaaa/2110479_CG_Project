@@ -185,8 +185,10 @@ The headless executable runs the particle-advection CPU-reference check and the
 Vulkan smoke test. The interactive preview runs the current GPU pass chain and
 renders its output. Standard-mode particle velocity is transferred to and from
 staggered MAC-grid faces with component-wise trilinear weights; ST variants
-can select normalized poly6 weights. Pressure remains cell-centered. G2P blends
-a 95% FLIP velocity delta with a 5% PIC sample. This remains an experimental,
+can select normalized poly6 weights. Pressure remains cell-centered. After
+projection, velocities are extrapolated two layers into the air; G2P blends a
+98% FLIP velocity delta with a 2% PIC sample, and particles are advected
+through the grid velocity with sub-stepped RK3. This remains an experimental,
 coarse-grid solver and is not a validated Standard FLIP/ST-FLIP
 implementation. Grid clear precomputes the static wall/obstacle
 mask so P2G can reuse it instead of retesting obstacle geometry for each

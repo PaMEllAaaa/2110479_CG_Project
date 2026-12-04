@@ -4,11 +4,47 @@ The proposal sets a minimum point-cloud target of 50,000 particles at 60 FPS
 (16.6 ms/frame), while its headline target also calls for a complete FLIP / ST-FLIP
 step at that scale on a consumer GPU.
 
+## Current state (2026-12-04)
+
+The GPU solver changed on 2026-12-04 (commit `f08873a`):
+
+- After the pressure projection, face velocities are extrapolated two layers
+  from the fluid into the air (`velocity_extrapolate_layer1/2.comp`), so G2P
+  and advection near the free surface read valid velocities.
+- Particles are advected through the projected grid velocity with RK3
+  (Ralston), sub-stepped so each sub-step has local CFL <= 1 (at most 128
+  sub-steps per particle per step). Previously particles moved with their own
+  velocity using forward Euler.
+- G2P blends 98% FLIP with 2% PIC (previously 95% / 5%).
+- Experiments use 50,000 particles on a `40^3` grid (about 6.6 particles per
+  initial fluid cell) instead of `24^3`.
+- ST-FLIP particles are re-synchronized to the shared frame time before
+  rendering; this affects only the picture.
+
+The benchmark CSV also gained a particle-density volume metric (commit
+`5e8634b`: `fluid_volume`, `fluid_volume_loss_percent`, `fluid_density_ratio`);
+the older column is now `occupied_cell_volume_loss_percent`.
+
+The only experiment on the current solver so far is the Jacobi 20/40/50/100
+sweep on the RTX 4060 (`results/2026-12-04_jacobi_rtx4060/`, summary in
+`docs/st_flip_jacobi_experiment_summary.md`). Everything below this section is
+a chronological record; results there predate these changes unless they say
+otherwise, and the CPU benchmark still uses the old 95% blend and advection.
+
+Not measured yet: the CFL sweep and max stable CFL, speedup per simulated
+second, density-profile error against a low-CFL Standard reference, volume
+loss with the particle-density metric for both methods, Vulkan
+validation-error count, VRAM, and ST-FLIP at 1080p. The analysis scripts for
+the first three are in `tools/` (`analyze_cfl_sweep.py`,
+`compare_density_to_reference.py`, `analyze_speedup.py`); the planned run
+commands are in `docs/st_flip_experimental_log.md`, Section 10.
+
 ## Implemented integration and checks
 
 - The Windows preview dispatches grid clear -> particle binning -> cell-centric
   P2G gather -> grid normalization -> divergence -> pressure clear -> 40
-  ping-pong Jacobi iterations -> velocity projection -> G2P -> advection.
+  ping-pong Jacobi iterations -> velocity projection -> two velocity
+  extrapolation layers -> G2P -> RK3 advection.
   Visible mode then splats current particle positions into a 40^3 density
   field, blurs it, and extracts a triangle mesh with a GPU marching-cubes pass.
 - The mesh uses density-gradient normals and an opaque lit material. A static
@@ -230,8 +266,9 @@ derives a phase field from normalized P2G mass, and uses the phase-derived
 face coefficient consistently in Jacobi pressure iterations and velocity
 projection. The phase-derived coefficient is regularized to `[1, 2]` to avoid
 near-zero phase values making the pressure operator ill-conditioned. Particle
-advection is split into collision-aware substeps capped at 128 per GPU
-invocation. The existing particle-occupancy mask remains the fluid/air
+advection uses RK3 through the projected grid velocity, split into
+collision-aware sub-steps with local CFL <= 1, capped at 128 per particle per
+step. The existing particle-occupancy mask remains the fluid/air
 classifier; the phase field changes pressure coefficients but does not
 reclassify empty cells.
 
@@ -306,7 +343,8 @@ adaptive local-CFL jitter strength, and a P2G-derived phase field that
 provides variable coefficients to the Jacobi pressure solve and projection.
 
 This is an experimental CPU prototype, not a validated reproduction of the
-paper. It intentionally uses the existing 95% FLIP / 5% PIC transfer,
+paper. It intentionally uses a 95% FLIP / 5% PIC transfer (the GPU solver now
+uses 98% / 2%),
 trilinear spatial transfer, simple free-surface phase field, and Jacobi
 pressure solver. Its smoke pairing should be used only for implementation
 regression and relative diagnostics. Fair GPU-vs-GPU and Standard-FLIP-vs-
@@ -329,18 +367,18 @@ profile, a closed-container physical volume metric, or GPU hardware timing.
 This integrated pass chain is an experimental, coarse-grid FLIP/PIC solver, not
 a validated Standard FLIP/ST-FLIP implementation. The Standard method retains
 component-wise trilinear P2G/G2P weights on staggered MAC velocity faces. ST
-variants can use normalized poly6 P2G/G2P weights; G2P still blends a 95% FLIP
-velocity delta with a 5% PIC sample, and pre-force face velocities are retained
+variants can use normalized poly6 P2G/G2P weights; G2P blends a 98% FLIP
+velocity delta with a 2% PIC sample, and pre-force face velocities are retained
 to calculate the delta. ST-FLIP phase-field pressure coefficients are now
 implemented in the GPU prototype, but an integrated GPU pressure-residual
 metric is not.
 The benchmark bandwidth model now accounts for up to 54 neighboring-bin
 candidate visits per particle at 36 logical bytes per visit, in addition to
 the prior per-particle estimate. It remains a logical traffic estimate, not a
-hardware-counter measurement. The profile analyzer and repeated-run harness
-are implemented, but no full repeated CFL-5/CFL-10 evaluation, physically
-validated volume measurement, repeatable 1080p method comparison, or long-run
-500k quality benchmark has been completed.
+hardware-counter measurement. The profile analyzer, repeated-run harness and
+CFL-sweep/speedup analysis scripts are implemented, but no repeated CFL sweep,
+repeatable 1080p method comparison, or long-run 500k quality benchmark has
+been completed.
 
 The standalone multithreaded CPU dam-break baseline uses a persistent worker
 pool, the deterministic initial particle distribution, adaptive CFL, and
