@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -344,6 +345,15 @@ public:
     const VkDescriptorSet finalPressure =
         (pressureIterations_ & 1U) ? pressureSetB_ : particleSet_;
     dispatchPass(commandBuffer_, passPipelines_[7], finalPressure, cellGroups);
+    // Extrapolate the projected velocity two layers into the air so G2P and
+    // RK advection near the free surface read valid velocities. Timed as
+    // part of the projection pass.
+    for (size_t layer = 0; layer < 2; ++layer) {
+      computeBarrier(commandBuffer_);
+      dispatchPass(commandBuffer_,
+                   passPipelines_[extrapolationPipelineBase_ + layer],
+                   particleSet_, cellGroups);
+    }
     writeTimestamp(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 8);
     computeBarrier(commandBuffer_);
     dispatchPass(commandBuffer_, passPipelines_[8], particleSet_, particleGroups);
@@ -944,7 +954,17 @@ private:
     }
   }
 
+  // Picks the best compatible GPU: discrete before integrated, so laptops with
+  // hybrid graphics use the dedicated GPU. CG_GPU=<name substring> overrides.
   void selectDevice() {
+    char gpuOverride[256] = {};
+    const DWORD overrideLength =
+        GetEnvironmentVariableA("CG_GPU", gpuOverride, sizeof(gpuOverride));
+    std::string gpuFilter =
+        overrideLength > 0 && overrideLength < sizeof(gpuOverride) ? gpuOverride : "";
+    std::transform(gpuFilter.begin(), gpuFilter.end(), gpuFilter.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    int bestScore = -1;
     uint32_t count = 0;
     checkVk(vkEnumeratePhysicalDevices(instance_, &count, nullptr), "vkEnumeratePhysicalDevices");
     std::vector<VkPhysicalDevice> devices(count);
@@ -953,6 +973,20 @@ private:
       VkPhysicalDeviceProperties deviceProperties{};
       vkGetPhysicalDeviceProperties(device, &deviceProperties);
       if (deviceProperties.apiVersion < VK_API_VERSION_1_3) {
+        continue;
+      }
+      std::string lowerName = deviceProperties.deviceName;
+      std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (!gpuFilter.empty() && lowerName.find(gpuFilter) == std::string::npos) {
+        continue;
+      }
+      const int score =
+          deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 3
+          : deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
+          : deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU    ? 1
+                                                                                  : 0;
+      if (score <= bestScore) {
         continue;
       }
       uint32_t families = 0;
@@ -1009,10 +1043,15 @@ private:
             largePointsSupported_ = f2.features.largePoints == VK_TRUE;
             maxPointSize_ = deviceProperties.limits.pointSizeRange[1];
             deviceName_ = deviceProperties.deviceName;
-            return;
+            bestScore = score;
+            break;
           }
         }
       }
+    }
+    if (physical_ != VK_NULL_HANDLE) {
+      std::cout << "Using GPU: " << deviceName_ << '\n';
+      return;
     }
     throw std::runtime_error(
         "No compatible Vulkan 1.3 queue with timestamp and "
@@ -1456,11 +1495,18 @@ private:
       "pressure_jacobi.comp","velocity_projection.comp","g2p.comp",
       "advection.comp","surface_clear.comp","surface_splat.comp",
       "surface_blur.comp","marching_cubes.comp"};
-    const size_t pipelineCount =
+    const size_t namedPipelineCount =
         renderEnabled_ && renderMode_ == RenderMode::Surface ? 14U : 10U;
-    passPipelines_.resize(pipelineCount);
+    // Velocity extrapolation passes always follow the named passes.
+    const char *extrapolationNames[] = {"velocity_extrapolate_layer1.comp",
+                                        "velocity_extrapolate_layer2.comp"};
+    extrapolationPipelineBase_ = namedPipelineCount;
+    passPipelines_.resize(namedPipelineCount + 2U);
     for (size_t i=0;i<passPipelines_.size();++i) {
-      const std::string path=std::string(CG_SHADER_DIR)+"/"+names[i]+".spv";
+      const char *name = i < namedPipelineCount
+                             ? names[i]
+                             : extrapolationNames[i - namedPipelineCount];
+      const std::string path=std::string(CG_SHADER_DIR)+"/"+name+".spv";
       VkShaderModule module=shaderModule(path.c_str());
       VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
       stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=module; stage.pName="main";
@@ -1953,6 +1999,7 @@ private:
   VkPipeline environmentPipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
   std::vector<VkPipeline> passPipelines_;
+  size_t extrapolationPipelineBase_ = 0;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;
   VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
   VkSemaphore imageAvailable_ = VK_NULL_HANDLE;
