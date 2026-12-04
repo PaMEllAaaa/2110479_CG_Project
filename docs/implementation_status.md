@@ -21,19 +21,39 @@ The GPU solver changed on 2026-12-04 (commit `f08873a`):
 - ST-FLIP particles are re-synchronized to the shared frame time before
   rendering; this affects only the picture.
 
-The benchmark CSV also gained a particle-density volume metric (commit
-`5e8634b`: `fluid_volume`, `fluid_volume_loss_percent`, `fluid_density_ratio`);
-the older column is now `occupied_cell_volume_loss_percent`.
+The benchmark CSV also gained a particle-density volume metric (commits
+`5e8634b` and `8d6b889`: `fluid_volume`, `fluid_volume_loss_percent`,
+`fluid_density_ratio`, and the settled-layer bound `column_volume`,
+`column_volume_loss_percent`); the older column is now
+`occupied_cell_volume_loss_percent`. Use CSVs from `8d6b889` or later:
+`5e8634b` counted the one-cell solid walls as fluid space.
 
-The only experiment on the current solver so far is the Jacobi 20/40/50/100
-sweep on the RTX 4060 (`results/2026-12-04_jacobi_rtx4060/`, summary in
-`docs/st_flip_jacobi_experiment_summary.md`). Everything below this section is
+**Volume loss (2026-12-04, `results/2026-12-04_volume_cfl5_rtx4060/`):** at
+target CFL 5 for 1,800 steps, 3 repeats each, the settled water lost 73.2%
+(Standard FLIP) and 74.7% (ST-FLIP) on the particle-density metric, and at
+least 79.1% / 81.2% by the settled-layer bound. Both fail the proposal's
+<= 5% target. The loss happens at the floor impact (0.17-0.35 s) and does
+not depend on pressure convergence. Details:
+`docs/st_flip_volume_experiment_summary.md`.
+
+**Density correction (commit `859b31d`, on by default):** a position-only
+correction after P2G (solve -lap(q) = max(rho/rho0 - 1, 0), move particles by
+-grad(q), capped at one cell per step; `CG_DENSITY_CORRECTION=0` or the ImGui
+checkbox turns it off). Same CFL 5 test
+(`results/2026-12-04_volume_cfl5_density_corr_rtx4060/`): loss 27.5%
+(Standard) and 23.6% (ST-FLIP), mean of the last 10% of steps, still above
+the 5% target. Frame time 47.8 / 44.4 ms instead of 35.8 ms, and
+post-projection divergence RMS about 2.4-2.6 instead of 0.04.
+
+Experiments on the current solver so far: the Jacobi 20/40/50/100 sweep on
+the RTX 4060 (`results/2026-12-04_jacobi_rtx4060/`, summary in
+`docs/st_flip_jacobi_experiment_summary.md`) and the CFL-5 volume-loss runs
+above. Everything below this section is
 a chronological record; results there predate these changes unless they say
 otherwise, and the CPU benchmark still uses the old 95% blend and advection.
 
 Not measured yet: the CFL sweep and max stable CFL, speedup per simulated
-second, density-profile error against a low-CFL Standard reference, volume
-loss with the particle-density metric for both methods, Vulkan
+second, density-profile error against a low-CFL Standard reference, Vulkan
 validation-error count over a full sweep (each run now records it; see
 "Validation counts" in the README), VRAM, and ST-FLIP at 1080p. The analysis scripts for
 the first three are in `tools/` (`analyze_cfl_sweep.py`,

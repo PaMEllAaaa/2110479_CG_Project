@@ -1,0 +1,173 @@
+{
+  "manifest_version": 1,
+  "experiment": "2026-12-04_volume_cfl5_density_corr_rtx4060",
+  "created": "2026-12-04T20:15:33+07:00",
+  "git": {
+    "commit": "859b31d54d6dffbe9223c9f09334cbd13fe06580",
+    "branch": "feat/pipeline",
+    "dirty": true,
+    "dirty_files": [
+      "ocs/implementation_status.md",
+      "docs/st_flip_experimental_log.md",
+      "results/README.md"
+    ]
+  },
+  "devices": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU"
+  ],
+  "command": [
+    "python.exe",
+    "tools/run_gpu_pair.py",
+    "--experiment",
+    "volume_cfl5_density_corr_rtx4060",
+    "--tag",
+    "vol_cfl5_dc",
+    "--target-cfl",
+    "5",
+    "--steps",
+    "1800",
+    "--grid",
+    "40",
+    "--jacobi",
+    "40",
+    "--repeats",
+    "3"
+  ],
+  "params": {
+    "particles": 50000,
+    "steps": 1800,
+    "target_cfl": 5.0,
+    "grid": 40,
+    "jacobi_iterations": 40,
+    "repeats": 3,
+    "tag": "vol_cfl5_dc",
+    "methods": [
+      "standard",
+      "st-flip"
+    ],
+    "order": "alternating per repeat",
+    "require_gpu": "NVIDIA"
+  },
+  "notes": [
+    "Density correction ON (default since 859b31d): 20 Jacobi iterations of -lap(q)=max(rho/rho0-1,0), particles moved by -grad(q), capped at one cell per step. Before baseline: results/2026-12-04_volume_cfl5_rtx4060 (8d6b889, no correction).",
+    "Code tree clean at 859b31d; dirty files are docs only (the first dirty path is printed as \"ocs/implementation_status.md\", a path-parsing slip in run_gpu_pair.py; it is docs/implementation_status.md).",
+    "derived/ written by: python tools/summarize_volume.py results/2026-12-04_volume_cfl5_density_corr_rtx4060 --sample-every 100"
+  ],
+  "raw": [
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r1_st-flip.csv",
+      "bytes": 909306,
+      "sha256": "97c727a779a1e94ce33f9b5057e476e68f1421b722a0cf2d14944e5e0ce442f8",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=st-flip,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r1_st-flip.validation.log"
+      ]
+    },
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r1_standard.csv",
+      "bytes": 877872,
+      "sha256": "7300f4f9ce87b575f2006d3f333f6994a203dc5edb97c84556f240cfbf13e275",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r1_standard.validation.log"
+      ]
+    },
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r2_st-flip.csv",
+      "bytes": 909119,
+      "sha256": "3929b42c4546a3ef66454fe16ec7142f77a50a5f8a4af64ef6e63cff5c146ab0",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=st-flip,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r2_st-flip.validation.log"
+      ]
+    },
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r2_standard.csv",
+      "bytes": 878375,
+      "sha256": "eb6133ff5b46043e2d28f7f3a564a4083751fe881f92d3dfd20fae48cb28e104",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r2_standard.validation.log"
+      ]
+    },
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r3_st-flip.csv",
+      "bytes": 908667,
+      "sha256": "25919ee382885227f9dffbacb99804c8cbdc1ff5ccdcff15bc7ffabb7090b02d",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=st-flip,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r3_st-flip.validation.log"
+      ]
+    },
+    {
+      "file": "raw/gpu_vol_cfl5_dc_r3_standard.csv",
+      "bytes": 877950,
+      "sha256": "5bcd5124af83056d5ca0e55f858b95790f1273801f7d9d53e18b95846432252f",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1800",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1800,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,bandwidth=estimated-model",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_vol_cfl5_dc_r3_standard.validation.log"
+      ]
+    }
+  ],
+  "derived": []
+}

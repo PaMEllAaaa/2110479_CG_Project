@@ -144,7 +144,7 @@ The initial grid-volume estimate also differs from the analytic initial fluid vo
 
 The difference is approximately $6.77\%$. Consequently, the volume-loss metric requires further investigation before it can be used to claim improved physical volume conservation.
 
-*Update (2026-12-04, commit `5e8634b`):* the benchmark now also records a particle-density volume metric (`fluid_volume`, `fluid_volume_loss_percent`, `fluid_density_ratio`). It splats particles onto an $80^3$ sample grid with a poly6 kernel ($R = 0.04$), divides by the rest density, and counts samples at or above half rest density. A CPU test reads the dam block within $1.5\%$ of its analytic volume and recovers known losses up to $20\%$ within $1.5$ points. The old column is renamed `occupied_cell_volume_loss_percent`. The CSVs analysed in this log were written before this change and only contain the occupied-cell proxy.
+*Update (2026-12-04, commit `5e8634b`):* the benchmark now also records a particle-density volume metric (`fluid_volume`, `fluid_volume_loss_percent`, `fluid_density_ratio`). It splats particles onto an $80^3$ sample grid with a poly6 kernel ($R = 0.04$), divides by the rest density, and counts samples at or above half rest density. Commit `8d6b889` fixed the container walls (the simulation keeps particles out of its outermost grid cells) and added a settled-layer upper bound on volume (`column_volume`), whose loss is a lower bound on the true loss. A CPU test reads the dam block within $1.5\%$ of its analytic volume and recovers known losses up to $20\%$ within $3$ points; larger losses are under-reported. The old column is renamed `occupied_cell_volume_loss_percent`. The CSVs in Sections 4–9 were written before this change and only contain the occupied-cell proxy; Section 9.4 uses the new metric.
 
 ## 5. ST-FLIP Ablation Study
 
@@ -192,7 +192,7 @@ Based on the baseline, ablation, and density-profile experiments, the following 
 1. The ST-FLIP implementation is operational and demonstrates repeatable divergence reduction over Standard FLIP at $40$ Jacobi iterations.
 2. ST-FLIP introduces measurable computational overhead, particularly in the P2G gather stage.
 3. The ablation probes indicate that phase-dependent pressure modification has a substantial effect on post-projection divergence, with Linear-space Phase yielding the lowest divergence at higher frame cost.
-4. The occupied-cell volume metric used in these experiments is not sufficient to establish physical volume or mass conservation. A particle-density volume metric now exists (Section 4.3) but none of the results in this log use it.
+4. The occupied-cell volume metric used in Sections 4–9.3 is not sufficient to establish physical volume or mass conservation. The particle-density metric (Section 4.3) is used in Section 9.4.
 
 ## 8. Limitations
 
@@ -238,6 +238,32 @@ This study replaces an earlier run of the same sweep that had executed on Intel 
 4. **Volume:** Grid-velocity RK advection lowered divergence but let particles bunch together, giving a thinner settled fluid layer than the earlier forward-Euler advection. The final occupied-cell volume-loss estimate was $\approx 58\text{--}81\%$, decreasing with more iterations.
 5. **Recommended Operating Points:** **$50$ iterations** gives the largest ST-FLIP advantage and a good trade-off ($0.2041$ divergence at $7.81\text{ ms}$ Jacobi time); **$100$ iterations** is recommended when minimum divergence ($0.04157$) is prioritized.
 
+
+### 9.4 Volume Loss at CFL 5 (particle-density metric)
+
+$50{,}000$ particles, $40^3$ grid, target CFL $5$, $1{,}800$ steps, $40$ Jacobi iterations, $3$ alternating repeats per method on the RTX 4060 (commit `8d6b889`, `results/2026-12-04_volume_cfl5_rtx4060/`). Full write-up: `docs/st_flip_volume_experiment_summary.md`.
+
+| Metric (mean of 3 repeats) | Standard FLIP | ST-FLIP |
+| :--- | ---: | ---: |
+| Final volume loss, particle-density metric | $73.24\%$ | $74.72\%$ |
+| Final loss, settled-layer lower bound | $\ge 79.13\%$ | $\ge 81.16\%$ |
+| Max loss over the run | $73.92\%$ | $74.77\%$ |
+| First time loss $> 5\%$ | $0.173\text{ s}$ | $0.172\text{ s}$ |
+| Realized mean CFL | $3.02$ | $3.34$ |
+
+Both methods fail the $\le 5\%$ criterion. The water packs to about three times rest density in the six steps after it hits the floor and ends in a layer about $0.03$ deep instead of $0.15$. ST-FLIP ends $1.5$–$2$ points worse than Standard, consistently across repeats. Single scratch runs show the same end state with a pressure solve converged to divergence $2.5 \times 10^{-5}$ ($1{,}000$ Jacobi iterations) and at CFL $1$, so the cause is not pressure convergence or CFL alone; a density (volume) correction is the likely remedy.
+
+**With density correction (commit `859b31d`, `results/2026-12-04_volume_cfl5_density_corr_rtx4060/`).** A position-only correction (solve $-\nabla^2 q = \max(\rho/\rho_0 - 1, 0)$, move particles by $-\nabla q$, capped at one cell per step), same setup:
+
+| Metric (mean of 3 repeats) | Standard FLIP | ST-FLIP |
+| :--- | ---: | ---: |
+| Loss, mean of last 10% of steps (before → after) | $73.3\% \to 27.5\%$ | $74.7\% \to 23.6\%$ |
+| Settled-layer bound, last 10% | $\ge 79.1\% \to \ge 30.2\%$ | $\ge 81.1\% \to \ge 26.6\%$ |
+| Mean GPU frame time | $35.8 \to 47.8\text{ ms}$ | $35.8 \to 44.4\text{ ms}$ |
+| Mean post-projection divergence RMS | $0.045 \to 2.35$ | $0.040 \to 2.64$ |
+
+The correction removes about two-thirds of the loss, and ST-FLIP now ends about $4$ points better than Standard, but both still fail $\le 5\%$. It costs $\approx 4.8\text{ ms}$ per step, and the thicker, moving pool makes the 40-iteration pressure solve converge much less, so divergence numbers are only comparable at the same correction setting.
+
 ## 10. Conclusion and Next Steps
 
 The Jacobi iteration study (Section 9, current solver, $24$ runs on the RTX 4060) shows ST-FLIP with lower post-projection divergence RMS than Standard FLIP at $40$, $50$ and $100$ iterations ($19$–$35\%$ lower) and higher divergence at $20$ iterations. The earlier baseline and ablation results (Sections 4–6) used the previous solver and a $24^3$ grid and point the same way, but are not directly comparable.
@@ -247,7 +273,7 @@ Key findings so far:
 * **Solver sensitivity:** ST-FLIP needs at least $40$ Jacobi iterations to reduce divergence relative to Standard FLIP; $50$ iterations is the best trade-off in Section 9, and $20$ iterations makes it worse.
 * **Computational profile:** Jacobi time scales linearly with iteration count (about $0.15\text{ ms}$ per iteration on $40^3$) and is about $37\%$ of the GPU frame at $100$ iterations. ST-FLIP costs $3$–$5\%$ more GPU frame time than Standard at $40$–$100$ iterations.
 * **Component impact (previous solver, single runs):** the ablation probes indicate that phase-dependent pressure coefficients drive most of the divergence reduction.
-* **Volume:** grid-velocity RK3 advection lowered divergence but produced a thinner settled layer; the occupied-cell proxy still reports large losses ($58$–$81\%$ at the final step) and is not a physical measurement.
+* **Volume (Section 9.4):** both methods fail the $\le 5\%$ target. With the density correction (`859b31d`) the loss is $27.5\%$ (Standard) and $23.6\%$ (ST-FLIP); without it, at CFL $5$ over $1{,}800$ steps the settled water lost $73.2\%$ (Standard) and $74.7\%$ (ST-FLIP) on the particle-density metric, and at least $79.1\%$ / $81.2\%$ by the settled-layer bound. The loss happens at the floor impact and is unchanged by a fully converged pressure solve.
 
 ### Not yet measured
 
@@ -256,7 +282,7 @@ These proposal criteria have no result yet:
 1. **CFL sweep and max stable CFL** (target CFL $1, 2, 5, 8, 10$ for both methods), with rate-stability curves of $\Delta t$ against volume loss and frame time.
 2. **Speedup** as wall time per simulated second, ST-FLIP at a high CFL against Standard FLIP at its max stable CFL (target $\ge 3\times$).
 3. **Density-profile error against a low-CFL Standard reference** for both methods (target $\le 5\%$).
-4. **Volume loss with the particle-density metric** for both methods (target $\le 5\%$); a separate CFL-5 measurement is in progress.
+4. **Volume loss at other CFLs.** CFL $5$ is measured (Section 9.4); the CFL sweep will give the rest.
 5. Repeated ablation runs, validation-error count, VRAM, and ST-FLIP at 1080p.
 
 ### Planned measurements and analysis tools
@@ -276,4 +302,4 @@ python tools\analyze_speedup.py results\<date>_cfl_sweep_rtx4060
 * Step counts are estimates from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$. The scripts report any run that ends before the window.
 * `--keep-going` records a run that crashes in `manifest.json` (`params.failed_runs`) and continues, so one blow-up at CFL $10$ does not abort the sweep.
 
-**Current status:** the Jacobi study is complete on the current solver. The CFL sweep, speedup, low-CFL density reference and particle-density volume comparison remain to be measured.
+**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep, speedup and low-CFL density reference remain to be measured.

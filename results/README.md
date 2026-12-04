@@ -14,6 +14,8 @@ results/
 
 | Folder | Contents |
 | --- | --- |
+| `2026-12-04_volume_cfl5_density_corr_rtx4060/` | Same as the row below with the density correction on (commit `859b31d`): the "after" for the volume-loss comparison. `derived/` from `tools/summarize_volume.py`. Summary: `docs/st_flip_volume_experiment_summary.md` Section 7. |
+| `2026-12-04_volume_cfl5_rtx4060/` | Volume loss, Standard vs ST-FLIP, 3 repeats, 50k particles, 40^3 grid, target CFL 5, 1,800 steps, Jacobi 40, RTX 4060 Laptop, commit `8d6b889`. `derived/` from `tools/summarize_volume.py`. Summary: `docs/st_flip_volume_experiment_summary.md`. |
 | `2026-12-04_jacobi_rtx4060/` | Jacobi 20/40/50/100 sweep, Standard vs ST-FLIP, 3 repeats, 50k particles, 40^3 grid, target CFL 5, 600 steps, RTX 4060 Laptop. Summary: `docs/st_flip_jacobi_experiment_summary.md`. |
 
 `legacy/2026-12-02_03/` holds ad-hoc runs from before the RK3 solver change
@@ -63,8 +65,10 @@ and parameters and refreshes the file list.
 crashed run in `manifest.json` (`params.failed_runs`) and carry on:
 
 ```powershell
-python toolsun_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag sweep --target-cfl 1 2 5 8 10 --steps 600 --grid 40 --jacobi 40 --repeats 3 --keep-going
-python toolsun_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2
+python tools
+un_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag sweep --target-cfl 1 2 5 8 10 --steps 600 --grid 40 --jacobi 40 --repeats 3 --keep-going
+python tools
+un_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2
 ```
 
 The analysis scripts write to the experiment's `derived/` folder (or `--out`)
@@ -80,7 +84,8 @@ All three compare the first 3 simulated seconds by default (`--window`),
 because after the dam break settles dt is capped at 0.1 s at every CFL. The
 stability rules and other definitions are in each script's docstring and in
 `docs/st_flip_experimental_log.md`, Section 10. Volume columns need CSVs
-written after commit `5e8634b`; older CSVs show `n/a`. Run the scripts after
+written after commit `8d6b889` (`5e8634b` treated the one-cell solid walls as
+fluid space and under-reads settled loss); older CSVs show `n/a`. Run the scripts after
 all runs have finished: a run that is still being written counts as stopped
 early.
 
