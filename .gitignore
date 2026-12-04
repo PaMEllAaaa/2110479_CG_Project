@@ -12,3 +12,13 @@ results/**/*.zip
 results/legacy/
 # Validation log of the interactive preview (benchmark logs sit next to their CSV).
 preview_validation.log
+
+# Experiment folders: track only manifest.json, raw/*.csv and derived/.
+# Validation logs are summarised in each CSV, so they stay local.
+*.validation.log
+results/*/*
+!results/*/manifest.json
+!results/*/raw/
+!results/*/derived/
+results/*/raw/*
+!results/*/raw/*.csv
