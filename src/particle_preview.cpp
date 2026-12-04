@@ -6,26 +6,38 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "imgui.h"
+#include "imgui_impl_vulkan.h"
+#include "imgui_impl_win32.h"
+
 #include "dam_break_scene.h"
 #include "fluid_volume.h"
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
+    HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
 // Volume-metric samples per axis: at least 80, and a multiple of the
 // simulation grid so its one-cell solid walls fall on sample faces.
@@ -55,13 +67,133 @@ std::vector<uint32_t> readSpirv(const char *path) {
   return code;
 }
 
-// Reports Vulkan validation messages during the interactive renderer check.
+// Counts the validation layer's errors and warnings for one run and writes
+// every message to a log file, so a run's "0 errors" is recorded evidence.
+// It must outlive the Vulkan instance: the layer reports during destruction.
+class ValidationStats {
+public:
+  enum class State { Off, Active, LayerMissing };
+
+  ~ValidationStats() { close(); }
+
+  void openLog(const std::filesystem::path &path, const std::string &context) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    logPath_ = path;
+    log_.open(path, std::ios::out | std::ios::trunc);
+    if (!log_) {
+      std::cerr << "Could not open validation log: " << path.string() << '\n';
+      return;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    log_ << "# cg_particle_preview validation log\n"
+         << "# started=" << std::put_time(&local, "%Y-%m-%dT%H:%M:%S")
+         << ',' << context << '\n';
+    log_.flush();
+  }
+
+  void setState(State state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    state_ = state;
+    if (log_) {
+      log_ << "# validation=" << stateName(state) << '\n';
+      log_.flush();
+    }
+  }
+
+  void record(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+              VkDebugUtilsMessageTypeFlagsEXT type,
+              const VkDebugUtilsMessengerCallbackDataEXT *data) {
+    const bool error =
+        (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0;
+    // Only validation-layer findings (validation and performance types)
+    // count as errors/warnings. General messages come from the loader, e.g.
+    // a duplicate third-party layer manifest, and say nothing about this app.
+    const bool general =
+        (type & (VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                 VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT)) == 0;
+    (general ? generalMessages_ : error ? errors_ : warnings_)
+        .fetch_add(1, std::memory_order_relaxed);
+    const uint64_t total = errors() + warnings() + generalMessages() - 1U;
+    const char *level = error ? "ERROR" : "WARNING";
+    const char *kind =
+        (type & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) != 0
+            ? "validation"
+        : (type & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) != 0
+            ? "performance"
+            : "general";
+    const char *id = data && data->pMessageIdName ? data->pMessageIdName : "-";
+    const char *text = data && data->pMessage ? data->pMessage : "";
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (log_) {
+      log_ << '[' << level << "][" << kind << "][" << id << "] " << text
+           << '\n';
+      log_.flush();
+    }
+    // The console gets the first few messages; the log keeps all of them.
+    if (total < kConsoleMessageLimit) {
+      std::cerr << "[Vulkan " << level << "] " << text << '\n';
+    } else if (total == kConsoleMessageLimit) {
+      std::cerr << "[Vulkan] further validation messages are only in "
+                << logPath_.string() << '\n';
+    }
+  }
+
+  // Writes the totals and closes the log. Call it after the renderer (and so
+  // the Vulkan instance) is destroyed, so destruction messages are included.
+  void close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (log_) {
+      log_ << "# validation_errors=" << errors() << ",validation_warnings="
+           << warnings() << ",general_messages=" << generalMessages()
+           << '\n';
+      log_.close();
+    }
+  }
+
+  uint64_t errors() const { return errors_.load(std::memory_order_relaxed); }
+  uint64_t warnings() const {
+    return warnings_.load(std::memory_order_relaxed);
+  }
+  uint64_t generalMessages() const {
+    return generalMessages_.load(std::memory_order_relaxed);
+  }
+  State state() const { return state_; }
+  const std::filesystem::path &logPath() const { return logPath_; }
+
+  static const char *stateName(State state) {
+    switch (state) {
+      case State::Off:
+        return "off";
+      case State::Active:
+        return "active";
+      case State::LayerMissing:
+        return "layer-missing";
+    }
+    return "unknown";
+  }
+
+private:
+  static constexpr uint64_t kConsoleMessageLimit = 20;
+  std::atomic<uint64_t> errors_{0};
+  std::atomic<uint64_t> warnings_{0};
+  std::atomic<uint64_t> generalMessages_{0};
+  std::mutex mutex_;
+  std::ofstream log_;
+  std::filesystem::path logPath_;
+  State state_ = State::Off;
+};
+
 VKAPI_ATTR VkBool32 VKAPI_CALL validationCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-    VkDebugUtilsMessageTypeFlagsEXT,
-    const VkDebugUtilsMessengerCallbackDataEXT *data, void *) {
-  std::cerr << "[Vulkan validation] " << data->pMessage << '\n';
-  (void)severity;
+    VkDebugUtilsMessageTypeFlagsEXT type,
+    const VkDebugUtilsMessengerCallbackDataEXT *data, void *userData) {
+  if (userData != nullptr) {
+    static_cast<ValidationStats *>(userData)->record(severity, type, data);
+  } else if (data != nullptr && data->pMessage != nullptr) {
+    std::cerr << "[Vulkan validation] " << data->pMessage << '\n';
+  }
   return VK_FALSE;
 }
 
@@ -196,8 +328,12 @@ public:
                   uint32_t pressureIterations, bool damBreakBenchmark,
                   bool renderEnabled, bool collectParticleMetrics,
                   bool enableProfiling, bool enableValidation,
-                  SimulationMethod method, RenderMode renderMode) {
+                  SimulationMethod method, RenderMode renderMode,
+                  ValidationStats *validationStats) {
     window_ = window;
+    validationStats_ = validationStats;
+    damBreakScene_ = damBreakBenchmark;
+    clampDt_ = !damBreakBenchmark;
     particleCount_ = particleCount;
     gridResolution_ = gridResolution;
     pressureIterations_ = pressureIterations;
@@ -239,7 +375,8 @@ public:
     checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     auto &sim = *static_cast<SimulationParameters *>(mappedParameters_);
     sim.previousDt = previousDt_;
-    sim.dt = damBreakBenchmark_ ? dt : std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F);
+    sim.dt = clampDt_ ? std::clamp(dt, 1.0F / 500.0F, 1.0F / 30.0F) : dt;
+    lastDt_ = sim.dt;
     sim.frameCount++;
     if (sim.dt > 0.0F) previousDt_ = sim.dt;
     uint32_t imageIndex = 0;
@@ -532,6 +669,9 @@ public:
                 0);
     }
     writeTimestamp(VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 16);
+    // The ImGui panel is drawn after the timed passes, inside the same
+    // dynamic-rendering scope; benchmark modes never set an overlay.
+    if (overlay_) overlay_(commandBuffer_);
     vkCmdEndRendering(commandBuffer_);
     depthInitialized_ = true;
 
@@ -544,7 +684,7 @@ public:
     vkCmdPipelineBarrier2(commandBuffer_, &imageDependency);
     imageLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
-    if (damBreakBenchmark_ && collectParticleMetrics_) {
+    if (collectParticleMetrics_) {
       VkBufferMemoryBarrier2 hostBarriers[4]{};
       const VkBuffer buffers[] = {particleBuffer_, countBuffer_,
                                   cellTypeBuffer_, gridWeightBuffer_};
@@ -657,6 +797,89 @@ public:
   uint32_t pressureIterations() const { return pressureIterations_; }
   VkExtent2D swapchainExtent() const { return extent_; }
   const std::string &deviceName() const { return deviceName_; }
+  SimulationMethod method() const { return method_; }
+  bool damBreakScene() const { return damBreakScene_; }
+  float lastDt() const { return lastDt_; }
+  uint32_t frameCount() const {
+    return static_cast<const SimulationParameters *>(mappedParameters_)
+        ->frameCount;
+  }
+
+  // Interactive preview: false passes dt straight through (CFL-driven step),
+  // true clamps it to the real-time range [1/500, 1/30] s.
+  void setClampDt(bool clamp) { clampDt_ = clamp; }
+
+  // Records extra draw commands inside the frame's dynamic-rendering scope.
+  void setOverlay(std::function<void(VkCommandBuffer)> overlay) {
+    overlay_ = std::move(overlay);
+  }
+
+  void waitIdle() const {
+    if (device_) vkDeviceWaitIdle(device_);
+  }
+
+  // Largest particle speed after the last submitted step. Waits for that
+  // step; needs collectParticleMetrics so the step ends with a host barrier.
+  float maxParticleSpeed() const {
+    checkVk(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX),
+            "vkWaitForFences");
+    const auto *particles = static_cast<const Particle *>(mappedParticles_);
+    float maxSpeedSquared = 0.0F;
+    for (size_t index = 0; index < particleCount_; ++index) {
+      const auto &v = particles[index].velocity;
+      const float speedSquared = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+      if (std::isfinite(speedSquared)) {
+        maxSpeedSquared = std::max(maxSpeedSquared, speedSquared);
+      }
+    }
+    return std::sqrt(maxSpeedSquared);
+  }
+
+  // Restarts the simulation with a new method and scene without recreating
+  // any Vulkan object: refills the particles, rewinds the parameter block and
+  // zeroes the host-visible grid state. Every other grid buffer is rebuilt
+  // from the particles by the first passes of the next step.
+  void resetSimulation(SimulationMethod method, bool damBreakScene) {
+    waitIdle();
+    method_ = method;
+    damBreakScene_ = damBreakScene;
+    previousDt_ = 0.01F;
+    lastDt_ = 0.0F;
+    initializeParticles();
+    writeInitialParameters();
+    const VkDeviceSize gridBytes = static_cast<VkDeviceSize>(gridCellCount_) * 16U;
+    const VkDeviceSize scalarBytes =
+        static_cast<VkDeviceSize>(gridCellCount_) * sizeof(uint32_t);
+    std::memset(mappedGrid_, 0, gridBytes);
+    std::memset(mappedPreForceGrid_, 0, gridBytes);
+    std::memset(mappedGridWeights_, 0, gridBytes);
+    std::memset(mappedCounts_, 0, scalarBytes);
+    std::memset(mappedCellTypes_, 0, scalarBytes);
+    std::memset(mappedPressureA_, 0, scalarBytes);
+    std::memset(mappedPressureB_, 0, scalarBytes);
+    std::memset(mappedDivergence_, 0, scalarBytes);
+  }
+
+  // What ImGui_ImplVulkan_Init needs from this renderer.
+  struct OverlayTarget {
+    VkInstance instance;
+    VkPhysicalDevice physical;
+    VkDevice device;
+    uint32_t queueFamily;
+    VkQueue queue;
+    uint32_t minImageCount;
+    uint32_t imageCount;
+    VkFormat colorFormat;
+    VkFormat depthFormat;
+  };
+  OverlayTarget overlayTarget() const {
+    const auto imageCount = static_cast<uint32_t>(images_.size());
+    return {instance_,    physical_,
+            device_,      queueFamily_,
+            queue_,       std::max(2U, minImageCount_),
+            std::max(2U, imageCount), surfaceFormat_,
+            depthFormat_};
+  }
 
   GpuTimings collectGpuTimings() const {
     if (!profilingEnabled_) {
@@ -917,6 +1140,16 @@ private:
                               VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                               VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
       debugInfo.pfnUserCallback = validationCallback;
+      debugInfo.pUserData = validationStats_;
+    } else if (validationEnabled_) {
+      std::cerr << "Vulkan validation requested but " << validationLayer
+                << " is not installed; validation counts will be NA.\n";
+    }
+    if (validationStats_ != nullptr) {
+      validationStats_->setState(
+          validationAvailable ? ValidationStats::State::Active
+          : validationEnabled_ ? ValidationStats::State::LayerMissing
+                               : ValidationStats::State::Off);
     }
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "CG Particle Preview";
@@ -1103,6 +1336,7 @@ private:
       if (format.format == VK_FORMAT_B8G8R8A8_UNORM) { chosen = format; break; }
     surfaceFormat_ = chosen.format;
     extent_ = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{800, 600};
+    minImageCount_ = caps.minImageCount;
     uint32_t imageCount = caps.minImageCount + 1;
     if (caps.maxImageCount && imageCount > caps.maxImageCount) imageCount = caps.maxImageCount;
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -1237,9 +1471,29 @@ private:
         static_cast<VkDeviceSize>(gridCellCount_) * 16;
     createMappedBuffer(particleCount_ * sizeof(Particle), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        particleBuffer_, particleMemory_, &mappedParticles_);
+    initializeParticles();
+    createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                       parameterBuffer_, parameterMemory_, &mappedParameters_);
+    writeInitialParameters();
+    createRemainingSimulationBuffers(gridBytes, scalarBytes, gridWeightBytes);
+  }
+
+  void writeInitialParameters() {
+    const uint32_t resolution = gridResolution_;
+    *static_cast<SimulationParameters *>(mappedParameters_) =
+        {1.0F / 144.0F, kGravity, 1.0F / resolution,
+         static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
+         static_cast<int32_t>(resolution), 0U,
+         static_cast<uint32_t>(particleCount_), previousDt_,
+         static_cast<uint32_t>(method_), phaseReferenceMass_, 0U};
+  }
+
+  // Fills the particle buffer with the dam-break block or the random cube.
+  // The fixed seed makes every reset start from the same state.
+  void initializeParticles() {
     auto *particles = static_cast<Particle *>(mappedParticles_);
     std::mt19937 random(2110479U);
-    if (damBreakBenchmark_) {
+    if (damBreakScene_) {
       std::uniform_real_distribution<float> xPosition(0.12F, 0.42F);
       std::uniform_real_distribution<float> yPosition(0.12F, 0.68F);
       std::uniform_real_distribution<float> zPosition(0.12F, 0.88F);
@@ -1268,14 +1522,11 @@ private:
                          0.0F}};
       }
     }
-    createMappedBuffer(sizeof(SimulationParameters), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                       parameterBuffer_, parameterMemory_, &mappedParameters_);
-    *static_cast<SimulationParameters *>(mappedParameters_) =
-        {1.0F / 144.0F, kGravity, 1.0F / resolution,
-         static_cast<int32_t>(resolution), static_cast<int32_t>(resolution),
-         static_cast<int32_t>(resolution), 0U,
-         static_cast<uint32_t>(particleCount_), previousDt_,
-         static_cast<uint32_t>(method_), phaseReferenceMass_, 0U};
+  }
+
+  void createRemainingSimulationBuffers(VkDeviceSize gridBytes,
+                                        VkDeviceSize scalarBytes,
+                                        VkDeviceSize gridWeightBytes) {
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gridBuffer_, gridMemory_, &mappedGrid_);
     createMappedBuffer(gridBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        preForceGridBuffer_, preForceGridMemory_,
@@ -1909,6 +2160,12 @@ private:
   }
 
   HWND window_ = nullptr;
+  ValidationStats *validationStats_ = nullptr;
+  bool damBreakScene_ = false;
+  bool clampDt_ = true;
+  float lastDt_ = 0.0F;
+  uint32_t minImageCount_ = 2;
+  std::function<void(VkCommandBuffer)> overlay_;
   size_t particleCount_ = 0;
   uint32_t gridResolution_ = 24;
   float gridSpacing_ = 1.0F / 24.0F;
@@ -2004,6 +2261,10 @@ private:
 };
 
 LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+  if (ImGui::GetCurrentContext() != nullptr &&
+      ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam)) {
+    return 1;
+  }
   if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
   return DefWindowProcW(window, message, wParam, lParam);
 }
@@ -2021,6 +2282,147 @@ double percentile(std::vector<double> samples, double fraction) {
       std::ceil(fraction * static_cast<double>(samples.size()))) - 1U;
   return samples[std::min(index, samples.size() - 1U)];
 }
+
+// Time step whose displacement under the current max speed plus gravity
+// reaches targetCfl cells: solves s*dt + g*dt^2 = targetCfl*h for dt.
+float cflTimeStep(float maxSpeed, float targetCfl, uint32_t gridResolution) {
+  const float targetCellDisplacement =
+      targetCfl / static_cast<float>(gridResolution);
+  const float acceleration = std::abs(kGravity);
+  const float predictedDt =
+      2.0F * targetCellDisplacement /
+      (maxSpeed + std::sqrt(maxSpeed * maxSpeed +
+                            4.0F * acceleration * targetCellDisplacement));
+  return std::clamp(predictedDt, 0.0001F, 0.1F);
+}
+
+// Reads CG_VALIDATION: "0"/"off" disables the validation layer, "1"/"on"
+// enables it (also in --benchmark-preview); unset keeps the mode's default.
+bool validationRequested(bool modeDefault) {
+  char value[16] = {};
+  const DWORD length =
+      GetEnvironmentVariableA("CG_VALIDATION", value, sizeof(value));
+  if (length == 0 || length >= sizeof(value)) return modeDefault;
+  std::string text(value);
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (text == "0" || text == "off" || text == "false") return false;
+  if (text == "1" || text == "on" || text == "true") return true;
+  return modeDefault;
+}
+
+// Validation-log path: <csv stem>.validation.log next to a benchmark CSV,
+// or CG_VALIDATION_LOG / preview_validation.log for the interactive preview.
+std::filesystem::path validationLogPath(const std::filesystem::path &csvPath) {
+  if (!csvPath.empty()) {
+    std::filesystem::path log = csvPath;
+    log.replace_extension(".validation.log");
+    return log;
+  }
+  char value[MAX_PATH] = {};
+  const DWORD length =
+      GetEnvironmentVariableA("CG_VALIDATION_LOG", value, sizeof(value));
+  if (length > 0 && length < sizeof(value)) return value;
+  return "preview_validation.log";
+}
+
+// Writes the validation columns of one CSV row: running totals, or NA when
+// the layer was not active (a zero would then claim a clean run).
+void writeValidationColumns(std::ostream &csv, const ValidationStats &stats) {
+  if (stats.state() == ValidationStats::State::Active) {
+    csv << ',' << stats.errors() << ',' << stats.warnings();
+  } else {
+    csv << ",NA,NA";
+  }
+}
+
+struct MethodChoice {
+  SimulationMethod method;
+  const char *label;
+};
+constexpr std::array<MethodChoice, 5> kMethodChoices{{
+    {SimulationMethod::Standard, "Standard FLIP"},
+    {SimulationMethod::StFlip, "ST-FLIP"},
+    {SimulationMethod::StFlipNoPhase, "ST-FLIP, no phase field"},
+    {SimulationMethod::StFlipLinearSpace, "ST-FLIP, linear space weights"},
+    {SimulationMethod::StTemporalOnly, "ST temporal only"},
+}};
+
+// Dear ImGui on the preview window: Win32 input plus the Vulkan backend,
+// drawn with dynamic rendering into the renderer's colour/depth formats.
+// Declare it after the renderer so it shuts down before the device goes.
+class ImGuiOverlay {
+public:
+  ImGuiOverlay(HWND window, PointRenderer &renderer) : renderer_(renderer) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    const float scale = ImGui_ImplWin32_GetDpiScaleForHwnd(window);
+    ImGuiStyle &style = ImGui::GetStyle();
+    style.ScaleAllSizes(scale);
+    style.FontScaleDpi = scale;
+    if (!ImGui_ImplWin32_Init(window)) {
+      ImGui::DestroyContext();
+      throw std::runtime_error("ImGui_ImplWin32_Init failed.");
+    }
+    const PointRenderer::OverlayTarget target = renderer.overlayTarget();
+    colorFormat_ = target.colorFormat;
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_3;
+    info.Instance = target.instance;
+    info.PhysicalDevice = target.physical;
+    info.Device = target.device;
+    info.QueueFamily = target.queueFamily;
+    info.Queue = target.queue;
+    info.DescriptorPoolSize = 8;
+    info.MinImageCount = target.minImageCount;
+    info.ImageCount = target.imageCount;
+    info.UseDynamicRendering = true;
+    VkPipelineRenderingCreateInfo &rendering =
+        info.PipelineInfoMain.PipelineRenderingCreateInfo;
+    rendering = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &colorFormat_;
+    rendering.depthAttachmentFormat = target.depthFormat;
+    info.CheckVkResultFn = [](VkResult result) {
+      if (result != VK_SUCCESS) {
+        std::cerr << "ImGui Vulkan backend error: "
+                  << static_cast<int>(result) << '\n';
+      }
+    };
+    if (!ImGui_ImplVulkan_Init(&info)) {
+      ImGui_ImplWin32_Shutdown();
+      ImGui::DestroyContext();
+      throw std::runtime_error("ImGui_ImplVulkan_Init failed.");
+    }
+    renderer_.setOverlay([](VkCommandBuffer commandBuffer) {
+      if (ImDrawData *drawData = ImGui::GetDrawData()) {
+        ImGui_ImplVulkan_RenderDrawData(drawData, commandBuffer);
+      }
+    });
+  }
+  ~ImGuiOverlay() {
+    renderer_.setOverlay(nullptr);
+    renderer_.waitIdle();
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+  }
+  ImGuiOverlay(const ImGuiOverlay &) = delete;
+  ImGuiOverlay &operator=(const ImGuiOverlay &) = delete;
+
+  void newFrame() {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+  }
+
+private:
+  PointRenderer &renderer_;
+  VkFormat colorFormat_ = VK_FORMAT_UNDEFINED;
+};
 
 } // namespace
 
@@ -2218,6 +2620,25 @@ int main(int argc, char **argv) {
     return 2;
   }
 
+  // Validation stays off by default in --benchmark-preview so it does not
+  // distort frame times; CG_VALIDATION overrides the default in every mode.
+  const bool validationEnabled =
+      validationRequested(!sustainedPreviewBenchmark);
+  ValidationStats validationStats;
+  if (validationEnabled) {
+    const std::string context =
+        std::string("mode=") +
+        (sustainedPreviewBenchmark ? "sustained-preview"
+         : benchmarkVisible        ? "benchmark-visible"
+         : benchmark               ? "benchmark"
+                                   : "interactive-preview") +
+        ",particle_count=" + std::to_string(count) +
+        ",grid=" + std::to_string(gridResolution) +
+        ",method=" + simulationMethodName(simulationMethod) +
+        (benchmark ? ",csv=" + csvPath.filename().string() : std::string());
+    validationStats.openLog(validationLogPath(csvPath), context);
+  }
+
   std::ofstream benchmarkCsv;
   if (benchmark) {
     benchmarkCsv.open(csvPath, std::ios::out | std::ios::trunc);
@@ -2235,7 +2656,8 @@ int main(int argc, char **argv) {
                    << 'x' << gridResolution
                    << ",warmup_frames=" << kSustainedPreviewWarmupFrames
                    << ",fixed_dt=" << kSustainedPreviewDt
-                   << ",validation=disabled\n";
+                   << ",validation="
+                   << (validationEnabled ? "enabled" : "disabled") << '\n';
     } else {
       benchmarkCsv << "# scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,"
                       "dam_block=0.12:0.42,0.12:0.68,0.12:0.88,"
@@ -2304,14 +2726,76 @@ int main(int argc, char **argv) {
     ShowWindow(window, SW_SHOWDEFAULT);
   }
 
+  // Appends the run's validation totals to the CSV and the log, and prints
+  // them. The CSV line repeats the last row's running totals as a summary.
+  const auto finishValidation = [&]() {
+    validationStats.close();
+    const bool active =
+        validationStats.state() == ValidationStats::State::Active;
+    if (benchmarkCsv.is_open()) {
+      if (active) {
+        benchmarkCsv << "# validation_errors=" << validationStats.errors()
+                     << ",validation_warnings=" << validationStats.warnings()
+                     << ",general_messages="
+                     << validationStats.generalMessages() << '\n';
+      } else {
+        benchmarkCsv << "# validation_errors=NA,validation_warnings=NA,"
+                        "general_messages=NA\n";
+      }
+      benchmarkCsv.flush();
+    }
+    if (active) {
+      std::cout << "Vulkan validation: " << validationStats.errors()
+                << " errors, " << validationStats.warnings()
+                << " warnings, " << validationStats.generalMessages()
+                << " loader/general messages (log: "
+                << validationStats.logPath().string() << ")\n";
+    } else {
+      std::cout << "Vulkan validation: "
+                << ValidationStats::stateName(validationStats.state())
+                << '\n';
+    }
+  };
+
   uint32_t completedBenchmarkSteps = 0;
   try {
     PointRenderer renderer;
     renderer.initialize(window, count, gridResolution, pressureIterations,
                         benchmark, renderEnabled,
-                        benchmark && !sustainedPreviewBenchmark, benchmark,
-                        !sustainedPreviewBenchmark, simulationMethod,
-                        renderMode);
+                        !sustainedPreviewBenchmark, benchmark,
+                        validationEnabled, simulationMethod, renderMode,
+                        &validationStats);
+    // Interactive preview only: the ImGui panel, starting on the dam-break
+    // scene with a CFL-driven step so it matches the benchmark setup.
+    std::unique_ptr<ImGuiOverlay> overlay;
+    int methodIndex = 0;
+    for (size_t index = 0; index < kMethodChoices.size(); ++index) {
+      if (kMethodChoices[index].method == simulationMethod) {
+        methodIndex = static_cast<int>(index);
+      }
+    }
+    bool previewDamBreak = true;
+    bool previewCflDriven = true;
+    float previewTargetCfl = 1.0F;
+    float previewMaxSpeed = 0.0F;
+    float previewFps = 0.0F;
+    double previewSimTime = 0.0;
+    uint32_t previewFrame = 0;
+    // CG_PREVIEW_SMOKE_FRAMES=N: run N frames, switch method half-way, exit.
+    uint32_t previewSmokeFrames = 0;
+    {
+      char value[16] = {};
+      const DWORD length = GetEnvironmentVariableA(
+          "CG_PREVIEW_SMOKE_FRAMES", value, sizeof(value));
+      if (length > 0 && length < sizeof(value)) {
+        previewSmokeFrames = static_cast<uint32_t>(
+            std::strtoul(value, nullptr, 10));
+      }
+    }
+    if (!benchmark) {
+      overlay = std::make_unique<ImGuiOverlay>(window, renderer);
+      renderer.resetSimulation(simulationMethod, previewDamBreak);
+    }
     double initialEstimatedVolume = 0.0;
     double initialPhaseFieldVolume = 0.0;
     double initialFluidVolume = 0.0;
@@ -2342,7 +2826,14 @@ int main(int argc, char **argv) {
                    << ",method=" << simulationMethodName(simulationMethod)
                    << ",grid_v0=" << initialEstimatedVolume
                    << ",phase_field_v0=" << initialPhaseFieldVolume
-                   << ",fluid_volume_v0=" << initialFluidVolume << '\n'
+                   << ",fluid_volume_v0=" << initialFluidVolume
+                   << ",validation_layer="
+                   << ValidationStats::stateName(validationStats.state())
+                   << ",validation_log="
+                   << (validationEnabled
+                           ? validationStats.logPath().filename().string()
+                           : std::string("none"))
+                   << '\n'
                    << "step,simulation_time_sec,dt,max_speed,cfl,"
                       "fluid_volume,fluid_volume_loss_percent,"
                       "fluid_density_ratio,column_volume,"
@@ -2372,7 +2863,8 @@ int main(int argc, char **argv) {
       for (size_t slice = 0; slice < kDensitySliceCount; ++slice) {
         benchmarkCsv << ",slice_particles_y_" << slice;
       }
-      benchmarkCsv << '\n';
+      // Running totals of validation messages since instance creation.
+      benchmarkCsv << ",validation_errors,validation_warnings\n";
       benchmarkCsv.flush();
     }
     if (sustainedPreviewBenchmark) {
@@ -2385,6 +2877,12 @@ int main(int argc, char **argv) {
       benchmarkCsv << "# device=" << renderer.deviceName()
                    << ",resolution=" << extent.width << 'x' << extent.height
                    << ",pressure_iterations=" << renderer.pressureIterations()
+                   << ",validation_layer="
+                   << ValidationStats::stateName(validationStats.state())
+                   << ",validation_log="
+                   << (validationEnabled
+                           ? validationStats.logPath().filename().string()
+                           : std::string("none"))
                    << '\n'
                    << "frame,dt,host_frame_ms,gpu_frame_ms";
       for (size_t pass = 0; pass < kGpuFrameTimingIndex; ++pass) {
@@ -2394,7 +2892,7 @@ int main(int argc, char **argv) {
       for (const char *groupName : kGpuPassGroupNames) {
         benchmarkCsv << ',' << groupName << "_gpu_ms";
       }
-      benchmarkCsv << '\n';
+      benchmarkCsv << ",validation_errors,validation_warnings\n";
       benchmarkCsv.flush();
     }
     auto previous = std::chrono::steady_clock::now();
@@ -2427,13 +2925,115 @@ int main(int argc, char **argv) {
       auto now = std::chrono::steady_clock::now();
       float dt = std::clamp(std::chrono::duration<float>(now - previous).count(), 0.0F, 0.05F);
       previous = now;
-      const float stepDt = sustainedPreviewBenchmark
-                               ? kSustainedPreviewDt
-                               : benchmark ? benchmarkDt : dt;
+      float stepDt = sustainedPreviewBenchmark
+                         ? kSustainedPreviewDt
+                         : benchmark ? benchmarkDt : dt;
+      if (overlay) {
+        // Max speed after the previous step drives the CFL step and the
+        // panel's measured CFL (the speed the last dt was applied with is
+        // close enough for display).
+        previewMaxSpeed = renderer.maxParticleSpeed();
+        overlay->newFrame();
+        int nextMethod = methodIndex;
+        bool nextDamBreak = previewDamBreak;
+        bool resetRequested = false;
+        ImGui::SetNextWindowPos(ImVec2(16.0F, 16.0F), ImGuiCond_FirstUseEver);
+        ImGui::Begin("FLIP controls", nullptr,
+                     ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::SeparatorText("Method (switching resets the scene)");
+        for (size_t index = 0; index < 2; ++index) {
+          ImGui::RadioButton(kMethodChoices[index].label, &nextMethod,
+                             static_cast<int>(index));
+          if (index == 0) ImGui::SameLine();
+        }
+        if (ImGui::TreeNode("Ablations")) {
+          for (size_t index = 2; index < kMethodChoices.size(); ++index) {
+            ImGui::RadioButton(kMethodChoices[index].label, &nextMethod,
+                               static_cast<int>(index));
+          }
+          ImGui::TreePop();
+        }
+        ImGui::SeparatorText("Scene");
+        if (ImGui::RadioButton("Dam break", nextDamBreak)) nextDamBreak = true;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Random cube", !nextDamBreak)) {
+          nextDamBreak = false;
+        }
+        resetRequested = ImGui::Button("Reset simulation");
+        ImGui::SeparatorText("Time step");
+        ImGui::Checkbox("CFL-driven step", &previewCflDriven);
+        ImGui::BeginDisabled(!previewCflDriven);
+        ImGui::SliderFloat("Target CFL", &previewTargetCfl, 0.1F, 8.0F,
+                           "%.2f");
+        ImGui::EndDisabled();
+        if (!previewCflDriven) {
+          ImGui::TextDisabled("Real-time step: wall clock, 1/500..1/30 s");
+        }
+        ImGui::SeparatorText("Status");
+        ImGui::Text("%s | %s | %zu particles | grid %u^3",
+                    kMethodChoices[static_cast<size_t>(methodIndex)].label,
+                    renderModeName(renderMode), count, gridResolution);
+        ImGui::Text("%.1f FPS | step %u | t = %.3f s", previewFps,
+                    renderer.frameCount(), previewSimTime);
+        ImGui::Text("dt %.5f s | max speed %.3f | CFL %.2f",
+                    renderer.lastDt(), previewMaxSpeed,
+                    previewMaxSpeed * renderer.lastDt() *
+                        static_cast<float>(gridResolution));
+        ImGui::SeparatorText("Vulkan validation");
+        if (validationStats.state() == ValidationStats::State::Active) {
+          const bool clean =
+              validationStats.errors() == 0 && validationStats.warnings() == 0;
+          ImGui::TextColored(clean ? ImVec4(0.4F, 0.9F, 0.4F, 1.0F)
+                                   : ImVec4(1.0F, 0.4F, 0.3F, 1.0F),
+                             "%llu errors, %llu warnings",
+                             static_cast<unsigned long long>(
+                                 validationStats.errors()),
+                             static_cast<unsigned long long>(
+                                 validationStats.warnings()));
+          ImGui::TextDisabled("log: %s",
+                              validationStats.logPath().string().c_str());
+        } else {
+          ImGui::TextDisabled("layer %s",
+                              ValidationStats::stateName(
+                                  validationStats.state()));
+        }
+        ImGui::End();
+        ImGui::Render();
+        // Unattended smoke test: switch Standard <-> ST-FLIP half-way.
+        if (previewSmokeFrames > 0 && previewFrame == previewSmokeFrames / 2) {
+          nextMethod = methodIndex == 0 ? 1 : 0;
+        }
+        if (nextMethod != methodIndex || nextDamBreak != previewDamBreak ||
+            resetRequested) {
+          methodIndex = nextMethod;
+          previewDamBreak = nextDamBreak;
+          renderer.resetSimulation(
+              kMethodChoices[static_cast<size_t>(methodIndex)].method,
+              previewDamBreak);
+          previewSimTime = 0.0;
+          previewMaxSpeed = renderer.maxParticleSpeed();
+        }
+        renderer.setClampDt(!previewCflDriven);
+        if (previewCflDriven) {
+          stepDt = cflTimeStep(previewMaxSpeed, previewTargetCfl,
+                               gridResolution);
+        }
+      }
       const auto stepStart = std::chrono::steady_clock::now();
       renderer.draw(stepDt);
       if (benchmark && !sustainedPreviewBenchmark) {
         benchmarkSimulatedTime += stepDt;
+      }
+      if (overlay) {
+        previewSimTime += renderer.lastDt();
+        ++previewFrame;
+        if (previewSmokeFrames > 0 && previewFrame >= previewSmokeFrames) {
+          std::cout << "Preview smoke test: " << previewFrame
+                    << " frames, final method "
+                    << kMethodChoices[static_cast<size_t>(methodIndex)].label
+                    << ", max speed " << previewMaxSpeed << '\n';
+          running = false;
+        }
       }
       if (sustainedPreviewBenchmark) {
         const PointRenderer::GpuTimings timings =
@@ -2457,6 +3057,7 @@ int main(int argc, char **argv) {
           benchmarkCsv << ',' << timings.groupTimesMs[group];
           gpuPassGroupSamples[group].push_back(timings.groupTimesMs[group]);
         }
+        writeValidationColumns(benchmarkCsv, validationStats);
         benchmarkCsv << '\n';
         if (!benchmarkCsv) {
           throw std::runtime_error("Failed while writing benchmark CSV: " +
@@ -2603,6 +3204,7 @@ int main(int argc, char **argv) {
              metrics.verticalSliceParticleCounts) {
           benchmarkCsv << ',' << sliceCount;
         }
+        writeValidationColumns(benchmarkCsv, validationStats);
         benchmarkCsv << '\n';
         benchmarkCsv.flush();
         if (!benchmarkCsv) {
@@ -2643,15 +3245,8 @@ int main(int argc, char **argv) {
         }
 
         if (metrics.maxSpeed > 0.0F) {
-          const float targetCellDisplacement =
-              targetCfl / static_cast<float>(renderer.gridResolution());
-          const float acceleration = std::abs(kGravity);
-          const float predictedDt =
-              2.0F * targetCellDisplacement /
-              (metrics.maxSpeed +
-               std::sqrt(metrics.maxSpeed * metrics.maxSpeed +
-                         4.0F * acceleration * targetCellDisplacement));
-          benchmarkDt = std::clamp(predictedDt, 0.0001F, 0.1F);
+          benchmarkDt = cflTimeStep(metrics.maxSpeed, targetCfl,
+                                    renderer.gridResolution());
         }
         if (benchmarkStep >= benchmarkSteps) {
           benchmarkCsv.flush();
@@ -2739,6 +3334,7 @@ int main(int argc, char **argv) {
       const float elapsed = std::chrono::duration<float>(now - fpsStart).count();
       if (elapsed >= 1.0F) {
         const float fps = frames / elapsed;
+        previewFps = fps;
         const char *renderModeText = renderModeName(renderMode);
         const std::wstring title =
             L"CG Vulkan Particle Preview | " + std::to_wstring(count) +
@@ -2751,6 +3347,7 @@ int main(int argc, char **argv) {
       }
     }
   } catch (const std::exception &error) {
+    finishValidation();
     if (window != nullptr) {
       const std::wstring message(error.what(),
                                  error.what() + std::strlen(error.what()));
@@ -2761,6 +3358,9 @@ int main(int argc, char **argv) {
     }
     return 1;
   }
+  // The renderer (and the Vulkan instance) is gone now, so the totals
+  // include any messages from object destruction.
+  finishValidation();
   if (window != nullptr) {
     DestroyWindow(window);
   }
