@@ -59,7 +59,7 @@
     "failed_runs": []
   },
   "notes": [
-    "derived/ written by: python tools/analyze_cfl_sweep.py results/2026-12-04_cfl_sweep_rtx4060 ; python tools/analyze_speedup.py results/2026-12-04_cfl_sweep_rtx4060. Summary: docs/st_flip_cfl_sweep_summary.md"
+    "derived/ written by: python tools/analyze_cfl_sweep.py results/2026-12-04_cfl_sweep_rtx4060 ; python tools/analyze_speedup.py results/2026-12-04_cfl_sweep_rtx4060 ; python tools/plot_rate_stability.py results/2026-12-04_cfl_sweep_rtx4060 (report figure rate_stability.svg). Summary: docs/st_flip_cfl_sweep_summary.md"
   ],
   "raw": [
     {
