@@ -10,3 +10,5 @@ results/_scratch/*
 results/**/*.zip
 # Older ad-hoc runs (pre-RK3 solver, mixed settings) stay local only.
 results/legacy/
+# Validation log of the interactive preview (benchmark logs sit next to their CSV).
+preview_validation.log

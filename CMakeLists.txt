@@ -27,9 +27,30 @@ endif()
 
 # Builds the Windows fluid preview using Vulkan dynamic rendering.
 if(WIN32)
+    # Dear ImGui for the interactive preview's control panel. For an offline
+    # build, pass -DFETCHCONTENT_SOURCE_DIR_IMGUI=<path to an imgui checkout>.
+    include(FetchContent)
+    FetchContent_Declare(imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG v1.93.1
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(imgui)
+    add_library(cg_imgui STATIC
+        "${imgui_SOURCE_DIR}/imgui.cpp"
+        "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+        "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+    target_include_directories(cg_imgui PUBLIC
+        "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+    target_compile_definitions(cg_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    target_compile_features(cg_imgui PUBLIC cxx_std_20)
+    target_link_libraries(cg_imgui PUBLIC Vulkan::Vulkan)
+
     add_executable(cg_particle_preview src/particle_preview.cpp)
     target_compile_features(cg_particle_preview PRIVATE cxx_std_20)
-    target_link_libraries(cg_particle_preview PRIVATE Vulkan::Vulkan user32)
+    target_link_libraries(cg_particle_preview PRIVATE Vulkan::Vulkan cg_imgui user32)
     set(CG_POINT_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.vert.spv")
     set(CG_POINT_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.frag.spv")
     set(CG_SURFACE_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.vert.spv")

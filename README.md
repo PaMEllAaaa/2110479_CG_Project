@@ -174,6 +174,53 @@ surface mode requires `VK_EXT_shader_atomic_float`; particle mode does not
 perform the float-atomic surface passes. The window title reports the combined
 simulation-and-render frame rate.
 
+### Control panel
+
+The interactive preview draws a Dear ImGui panel (fetched by CMake, rendered
+with the backend's dynamic-rendering path inside the frame's rendering scope).
+It offers:
+
+- **Method**: Standard FLIP or ST-FLIP, plus the ST ablations under
+  *Ablations*. Switching restarts the scene: the particles are refilled with
+  the same seed, the parameter block is rewound, and the host-visible grid
+  state is zeroed. No Vulkan object is recreated.
+- **Scene**: the dam-break block used by the benchmarks (default) or the
+  random cube the preview used before. *Reset simulation* restarts it.
+- **Time step**: with *CFL-driven step* on (default), each step's dt comes
+  from the *Target CFL* slider and the current max particle speed, using the
+  same formula as `--benchmark`; the slider applies live without a reset.
+  With it off, the step follows the wall clock, clamped to 1/500..1/30 s.
+- **Status**: FPS, step, simulated time, dt, max speed, measured CFL, and the
+  running Vulkan validation counts.
+
+The panel is never drawn in the benchmark modes. The render mode and grid stay
+command-line options because they change pipelines and buffer sizes. For an
+unattended check, `CG_PREVIEW_SMOKE_FRAMES=N` runs N frames, switches between
+Standard and ST-FLIP half-way, and exits. An offline build can point CMake at a
+local ImGui checkout with `-DFETCHCONTENT_SOURCE_DIR_IMGUI=<path>`.
+
+### Validation counts
+
+`cg_particle_preview` counts Vulkan validation-layer messages with a
+`VK_EXT_debug_utils` messenger. Validation is on for the interactive preview,
+`--benchmark` and `--benchmark-visible`, and off for `--benchmark-preview`;
+`CG_VALIDATION=0` or `1` overrides that in every mode.
+
+- Every message goes to a log: `<csv name>.validation.log` next to a
+  benchmark CSV, or `preview_validation.log` in the working directory for the
+  interactive preview (`CG_VALIDATION_LOG` changes it). The log ends with the
+  totals.
+- Benchmark CSVs gain `validation_layer` and `validation_log` in the
+  `# device=` line, running-total columns `validation_errors` and
+  `validation_warnings` at the end of each row, and a closing
+  `# validation_errors=...,validation_warnings=...,general_messages=...` line
+  written after the Vulkan instance is destroyed.
+- Errors and warnings count only validation and performance messages. Loader
+  messages (for example a duplicate third-party layer manifest) are logged and
+  counted as `general_messages` instead.
+- If the validation layer is not installed, the counts read `NA` rather than
+  0, so a missing layer cannot pass as a clean run.
+
 ## Vulkan checks
 
 Run `build/Release/cg_fluid_headless.exe` to check Vulkan setup, run 120 GPU

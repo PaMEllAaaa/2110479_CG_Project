@@ -34,7 +34,8 @@ otherwise, and the CPU benchmark still uses the old 95% blend and advection.
 Not measured yet: the CFL sweep and max stable CFL, speedup per simulated
 second, density-profile error against a low-CFL Standard reference, volume
 loss with the particle-density metric for both methods, Vulkan
-validation-error count, VRAM, and ST-FLIP at 1080p. The analysis scripts for
+validation-error count over a full sweep (each run now records it; see
+"Validation counts" in the README), VRAM, and ST-FLIP at 1080p. The analysis scripts for
 the first three are in `tools/` (`analyze_cfl_sweep.py`,
 `compare_density_to_reference.py`, `analyze_speedup.py`); the planned run
 commands are in `docs/st_flip_experimental_log.md`, Section 10.
