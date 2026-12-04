@@ -25,12 +25,20 @@
 // spray particles never reach phi = 0.5 and do not count, as in a rendered
 // surface.
 //
-// Known bias (tests/fluid_volume_test.cpp): at rest density the error is
-// about -1.5% for the dam block and -1% for a floor layer. When the fluid is
-// compressed into a layer only ~2 kernel radii thick, smoothing pushes the
-// half-density level outward, so large losses are under-reported (true 35%
-// reads ~30%, true 50% reads ~46%). Losses up to ~20% read within ~1.5
-// percentage points.
+// Walls: the simulation keeps particles out of its outermost grid cells, so
+// the container interior is [w, 1 - w]^3 with w the simulation grid spacing.
+// Pick a sample resolution that puts w on a sample face (80 for a 40^3 grid).
+//
+// Known bias (tests/fluid_volume_test.cpp, 80^3 samples, R = 0.04): at rest
+// density the error is -1.5% for the dam block and -0.6% for a floor layer.
+// The iso level is half the *rest* density, so when the fluid is compressed
+// it sits outside the real surface, by more the thinner the layer is
+// relative to R: losses up to 20% read within 3 percentage points, but a
+// true 50% loss reads ~43% and a true 80% loss (layer 0.03 thick) ~67%.
+//
+// The column bound (Result::columnVolume) covers that regime for a settled
+// fluid: it never under-estimates the volume of a resting layer, so the loss
+// it implies is a lower bound on the true loss (true 80% reads ~76%).
 
 #include <algorithm>
 #include <cmath>
@@ -45,15 +53,21 @@ public:
     double volume = 0.0;             // samples with phi >= iso, times h^3
     double fractionalVolume = 0.0;   // sum of min(phi, 1) * h^3
     double meanFluidDensityRatio = 0.0;  // mean phi over fluid samples
+    // Settled-layer upper bound: free space in each sample column from the
+    // floor up to the highest particle centre in the 3x3 neighbouring
+    // columns, plus half the rest particle spacing.
+    // Valid only once the fluid has settled (spray inflates it).
+    double columnVolume = 0.0;
     uint32_t fluidSamples = 0;
   };
 
-  // isSolid(x, y, z) returns true for points inside an obstacle; the domain
-  // is the unit cube [0, 1]^3.
+  // isSolid(x, y, z) returns true for points inside an obstacle. The fluid
+  // can reach [wall, 1 - wall]^3: the simulation treats its outermost grid
+  // cells as solid, so pass the simulation grid spacing as wallThickness.
   template <class IsSolid>
   FluidVolumeEstimator(uint32_t resolution, double kernelRadius,
                        double restNumberDensity, IsSolid isSolid,
-                       double isoLevel = 0.5)
+                       double wallThickness, double isoLevel = 0.5)
       : resolution_(resolution),
         spacing_(1.0 / static_cast<double>(resolution)),
         radius_(kernelRadius),
@@ -64,6 +78,7 @@ public:
       throw std::invalid_argument("Invalid fluid volume estimator setup.");
     }
     reach_ = static_cast<int>(std::ceil(radius_ / spacing_));
+    halfRestSpacing_ = 0.5 * std::cbrt(1.0 / restNumberDensity_);
     const size_t sampleCount =
         static_cast<size_t>(resolution_) * resolution_ * resolution_;
     free_.assign(sampleCount, 0U);
@@ -72,12 +87,16 @@ public:
     for (uint32_t z = 0; z < resolution_; ++z) {
       for (uint32_t y = 0; y < resolution_; ++y) {
         for (uint32_t x = 0; x < resolution_; ++x) {
+          const auto inside = [&](double v) {
+            return v > wallThickness && v < 1.0 - wallThickness;
+          };
           free_[index(x, y, z)] =
-              isSolid(static_cast<float>(center(x)),
-                      static_cast<float>(center(y)),
-                      static_cast<float>(center(z)))
-                  ? 0U
-                  : 1U;
+              inside(center(x)) && inside(center(y)) && inside(center(z)) &&
+                      !isSolid(static_cast<float>(center(x)),
+                               static_cast<float>(center(y)),
+                               static_cast<float>(center(z)))
+                  ? 1U
+                  : 0U;
         }
       }
     }
@@ -103,8 +122,18 @@ public:
   template <class Position>
   Result measure(size_t particleCount, Position position) {
     std::fill(density_.begin(), density_.end(), 0.0F);
+    columnTop_.assign(static_cast<size_t>(resolution_) * resolution_,
+                      -1.0);
     for (size_t particle = 0; particle < particleCount; ++particle) {
       const auto p = position(particle);
+      const auto column = [&](double v) {
+        return static_cast<size_t>(std::clamp(
+            static_cast<int>(v / spacing_), 0,
+            static_cast<int>(resolution_) - 1));
+      };
+      double &top = columnTop_[column(static_cast<double>(p[0])) +
+                               resolution_ * column(static_cast<double>(p[2]))];
+      top = std::max(top, static_cast<double>(p[1]));
       forEachSampleNear(static_cast<double>(p[0]), static_cast<double>(p[1]),
                         static_cast<double>(p[2]),
                         [&](size_t sample, double weight) {
@@ -125,6 +154,36 @@ public:
       }
     }
     result.volume = static_cast<double>(result.fluidSamples) * sampleVolume;
+    for (uint32_t z = 0; z < resolution_; ++z) {
+      for (uint32_t x = 0; x < resolution_; ++x) {
+        // Highest particle in this column and its 8 neighbours: one column
+        // holds too few particles for its top one to reach the surface.
+        double top = -1.0;
+        for (int dz = -1; dz <= 1; ++dz) {
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = static_cast<int>(x) + dx;
+            const int nz = static_cast<int>(z) + dz;
+            if (nx < 0 || nz < 0 || nx >= static_cast<int>(resolution_) ||
+                nz >= static_cast<int>(resolution_)) {
+              continue;
+            }
+            top = std::max(top, columnTop_[static_cast<size_t>(nx) +
+                                           resolution_ *
+                                               static_cast<size_t>(nz)]);
+          }
+        }
+        if (top < 0.0) continue;
+        const double surface = top + halfRestSpacing_;
+        for (uint32_t y = 0; y < resolution_; ++y) {
+          if (!free_[index(x, y, z)]) continue;
+          const double bottom = center(y) - 0.5 * spacing_;
+          const double covered =
+              std::clamp((surface - bottom) / spacing_, 0.0, 1.0);
+          if (covered <= 0.0) break;
+          result.columnVolume += covered * sampleVolume;
+        }
+      }
+    }
     if (result.fluidSamples > 0U) {
       result.meanFluidDensityRatio =
           fluidDensitySum / static_cast<double>(result.fluidSamples);
@@ -190,6 +249,8 @@ private:
   double restNumberDensity_;
   double isoLevel_;
   int reach_ = 0;
+  double halfRestSpacing_ = 0.0;
+  std::vector<double> columnTop_;
   std::vector<uint8_t> free_;
   std::vector<float> density_;
   std::vector<double> restDensity_;

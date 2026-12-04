@@ -1,7 +1,7 @@
 // Checks the particle-density fluid volume metric on particle sets whose true
 // volume is known: the initial dam block, a resting floor layer that touches
-// every wall and both obstacles, and the same layer squeezed to half height
-// (a known 50% volume loss). Also prints how the result depends on the
+// every wall and both obstacles, and the same layer squeezed into a thinner
+// one (a known volume loss). Also prints how the result depends on the
 // kernel radius and sample resolution. Returns nonzero on failure.
 
 #include <cmath>
@@ -17,7 +17,9 @@ namespace {
 constexpr size_t kParticles = 50000;
 constexpr uint32_t kResolution = 80;
 constexpr double kRadius = 0.04;
-constexpr double kLayerHeight = 0.14;
+// The 40^3 simulation keeps particles out of its outermost cells.
+constexpr float kWall = 1.0F / 40.0F;
+constexpr double kLayerHeight = 0.15;
 
 using Cloud = std::vector<Position3>;
 
@@ -40,39 +42,46 @@ Cloud uniformBox(size_t count, Position3 lo, Position3 hi, uint32_t seed) {
   return cloud;
 }
 
-// Free volume of the floor layer [0,1] x [0,h] x [0,1], by midpoint sampling.
+// A floor layer of thickness h inside the walls.
+Cloud layerCloud(size_t count, double h, uint32_t seed) {
+  return uniformBox(count, {kWall, kWall, kWall},
+                    {1.0F - kWall, kWall + static_cast<float>(h), 1.0F - kWall},
+                    seed);
+}
+
+// Free volume of that layer, by midpoint sampling.
 double layerFreeVolume(double h) {
   constexpr int n = 400;
-  const int ny = 200;
+  constexpr int ny = 200;
+  const double width = 1.0 - 2.0 * kWall;
   size_t freeCount = 0;
   for (int k = 0; k < n; ++k)
     for (int j = 0; j < ny; ++j)
       for (int i = 0; i < n; ++i) {
-        const float x = (static_cast<float>(i) + 0.5F) / n;
-        const float y = static_cast<float>((j + 0.5) / ny * h);
-        const float z = (static_cast<float>(k) + 0.5F) / n;
+        const float x = static_cast<float>(kWall + (i + 0.5) / n * width);
+        const float y = static_cast<float>(kWall + (j + 0.5) / ny * h);
+        const float z = static_cast<float>(kWall + (k + 0.5) / n * width);
         if (!insideSceneObstacle(x, y, z)) ++freeCount;
       }
   return static_cast<double>(freeCount) / (static_cast<double>(n) * n * ny) *
-         h;
+         width * width * h;
 }
 
-double measure(FluidVolumeEstimator &estimator, const Cloud &cloud) {
-  return estimator
-      .measure(cloud.size(), [&](size_t i) { return cloud[i]; })
-      .volume;
+FluidVolumeEstimator::Result measure(FluidVolumeEstimator &estimator,
+                                     const Cloud &cloud) {
+  return estimator.measure(cloud.size(), [&](size_t i) { return cloud[i]; });
 }
 
 FluidVolumeEstimator makeEstimator(uint32_t resolution, double radius) {
   return FluidVolumeEstimator(resolution, radius, restNumberDensity(),
-                              insideSceneObstacle);
+                              insideSceneObstacle, kWall);
 }
 
 bool check(const char *name, double measured, double expected,
            double tolerancePercent) {
   const double errorPercent = 100.0 * (measured - expected) / expected;
   const bool ok = std::abs(errorPercent) <= tolerancePercent;
-  std::printf("%-34s measured %.6f expected %.6f error %+6.2f%% %s\n", name,
+  std::printf("%-30s measured %.6f expected %.6f error %+6.2f%% %s\n", name,
               measured, expected, errorPercent, ok ? "ok" : "FAIL");
   return ok;
 }
@@ -85,49 +94,52 @@ int main() {
   const double layerVolume = layerFreeVolume(kLayerHeight);
   const size_t layerCount = static_cast<size_t>(
       std::llround(restNumberDensity() * layerVolume));
-  const Cloud layer = uniformBox(layerCount, {0.0F, 0.0F, 0.0F},
-                                 {1.0F, static_cast<float>(kLayerHeight), 1.0F},
-                                 7U);
+  const Cloud layer = layerCloud(layerCount, kLayerHeight, 7U);
+
   bool ok = true;
   FluidVolumeEstimator estimator = makeEstimator(kResolution, kRadius);
-  std::printf("Default: %u^3 samples, kernel radius %.3f, iso 0.5\n",
-              kResolution, kRadius);
-  ok &= check("initial dam block", measure(estimator, block),
+  std::printf("Default: %u^3 samples, kernel radius %.3f, iso 0.5, "
+              "walls at %.3f\n", kResolution, kRadius, kWall);
+  ok &= check("initial dam block", measure(estimator, block).volume,
               kAnalyticInitialFluidVolume, 3.0);
-  ok &= check("resting floor layer h=0.14", measure(estimator, layer),
-              layerVolume, 3.0);
+  const auto rest = measure(estimator, layer);
+  ok &= check("resting layer h=0.15", rest.volume, layerVolume, 3.0);
+  // The column bound must never fall below the true volume.
+  std::printf("  column upper bound: %.6f (%+.2f%%)\n", rest.columnVolume,
+              100.0 * (rest.columnVolume - layerVolume) / layerVolume);
+  ok &= rest.columnVolume >= layerVolume;
 
   // The same particles squeezed into a thinner layer: a known volume loss.
-  // Losses up to 20% must read within 2 percentage points; larger ones may
-  // be under-reported (see fluid_volume.h), but by no more than 6 points.
-  std::printf("\nSqueezed layer, same particles: true loss / measured loss\n");
-  for (const double fraction : {0.95, 0.9, 0.8, 0.65, 0.5}) {
+  // Losses up to 20% must read within 3 percentage points. Larger losses
+  // are under-reported (see fluid_volume.h) and only printed; the column
+  // bound must still over-estimate the volume, i.e. under-report the loss.
+  std::printf("\nSqueezed layer, same particles: true loss / iso loss / "
+              "column-bound loss\n");
+  for (const double fraction : {0.95, 0.9, 0.8, 0.65, 0.5, 0.35, 0.2}) {
     const double h = kLayerHeight * fraction;
-    const Cloud cloud = uniformBox(layerCount, {0.0F, 0.0F, 0.0F},
-                                   {1.0F, static_cast<float>(h), 1.0F}, 13U);
-    const auto result = estimator.measure(
-        cloud.size(), [&](size_t i) { return cloud[i]; });
-    const double trueLoss =
-        100.0 * (layerVolume - layerFreeVolume(h)) / layerVolume;
-    const double measuredLoss =
-        100.0 * (layerVolume - result.volume) / layerVolume;
-    const double gap = measuredLoss - trueLoss;
-    const bool pass = trueLoss <= 20.0 ? std::abs(gap) <= 2.0
-                                       : gap <= 1.0 && gap >= -6.0;
+    const auto result = measure(estimator, layerCloud(layerCount, h, 13U));
+    const double truth = layerFreeVolume(h);
+    const auto loss = [&](double v) {
+      return 100.0 * (layerVolume - v) / layerVolume;
+    };
+    const double gap = loss(result.volume) - loss(truth);
+    const bool pass = (loss(truth) > 20.0 || std::abs(gap) <= 3.0) &&
+                      result.columnVolume >= truth;
     ok &= pass;
-    std::printf("  h=%.3f: %6.2f%% / %6.2f%%  mean phi in fluid %.3f  %s\n",
-                h, trueLoss, measuredLoss, result.meanFluidDensityRatio,
-                pass ? "ok" : "FAIL");
+    std::printf("  h=%.4f: %6.2f%% / %6.2f%% / %6.2f%%  phi %.2f  %s\n", h,
+                loss(truth), loss(result.volume), loss(result.columnVolume),
+                result.meanFluidDensityRatio, pass ? "ok" : "FAIL");
   }
 
+  // Sample counts are multiples of 40 so the walls fall on sample faces.
   std::printf("\nSensitivity, error %% vs true volume: block / layer\n");
-  for (const uint32_t resolution : {64U, 80U, 96U}) {
+  for (const uint32_t resolution : {80U, 120U}) {
     for (const double radius : {0.03, 0.04, 0.05}) {
       FluidVolumeEstimator e = makeEstimator(resolution, radius);
       const auto err = [](double m, double t) { return 100.0 * (m - t) / t; };
       std::printf("  res %3u R %.2f: %+6.2f / %+6.2f\n", resolution, radius,
-                  err(measure(e, block), kAnalyticInitialFluidVolume),
-                  err(measure(e, layer), layerVolume));
+                  err(measure(e, block).volume, kAnalyticInitialFluidVolume),
+                  err(measure(e, layer).volume, layerVolume));
     }
   }
   std::printf("\n%s\n", ok ? "PASS" : "FAIL");

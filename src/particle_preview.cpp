@@ -27,7 +27,11 @@
 #include "dam_break_scene.h"
 #include "fluid_volume.h"
 
-constexpr uint32_t kFluidVolumeSamples = 80;
+// Volume-metric samples per axis: at least 80, and a multiple of the
+// simulation grid so its one-cell solid walls fall on sample faces.
+constexpr uint32_t fluidVolumeSamples(uint32_t gridResolution) {
+  return gridResolution * ((80U + gridResolution - 1U) / gridResolution);
+}
 constexpr double kFluidVolumeKernelRadius = 0.04;
 
 namespace {
@@ -2251,9 +2255,13 @@ int main(int argc, char **argv) {
                    << 0.30 * 0.56 * 0.76 -
                           3.141592653589793 * 0.075 * 0.075 * 0.20 / 3.0
                    << ",volume_metric=particle-density-iso0.5(samples="
-                   << kFluidVolumeSamples << "^3;kernel=poly6;radius="
-                   << kFluidVolumeKernelRadius
-                   << ";rest_density=N/analytic_initial_volume),"
+                   << fluidVolumeSamples(gridResolution)
+                   << "^3;kernel=poly6;radius=" << kFluidVolumeKernelRadius
+                   << ";rest_density=N/analytic_initial_volume;"
+                      "walls=one_grid_cell),"
+                      "column_volume_metric=settled-layer-upper-bound("
+                      "3x3-column-max-particle-height+half-rest-spacing;"
+                      "loss_vs_analytic_initial_volume),"
                       "legacy_volume_metric=occupied-cell-density-estimate,"
                       "divergence_metric=fluid-cell-rms-before-after-projection,"
                       "bandwidth=estimated-model\n";
@@ -2318,9 +2326,9 @@ int main(int argc, char **argv) {
       initialEstimatedVolume = initialMetrics.estimatedFluidVolume;
       initialPhaseFieldVolume = initialMetrics.phaseFieldVolume;
       fluidVolumeEstimator = std::make_unique<FluidVolumeEstimator>(
-          kFluidVolumeSamples, kFluidVolumeKernelRadius,
+          fluidVolumeSamples(gridResolution), kFluidVolumeKernelRadius,
           static_cast<double>(count) / kAnalyticInitialFluidVolume,
-          insideSceneObstacle);
+          insideSceneObstacle, 1.0 / static_cast<double>(gridResolution));
       initialFluidVolume =
           renderer.measureFluidVolume(*fluidVolumeEstimator).volume;
       if (initialFluidVolume <= 0.0) {
@@ -2337,7 +2345,8 @@ int main(int argc, char **argv) {
                    << ",fluid_volume_v0=" << initialFluidVolume << '\n'
                    << "step,simulation_time_sec,dt,max_speed,cfl,"
                       "fluid_volume,fluid_volume_loss_percent,"
-                      "fluid_density_ratio,"
+                      "fluid_density_ratio,column_volume,"
+                      "column_volume_loss_percent,"
                       "initial_fluid_volume,estimated_fluid_volume,"
                       "occupied_cell_volume_loss_percent,phase_field_volume,"
                       "phase_field_volume_loss_percent,"
@@ -2552,11 +2561,17 @@ int main(int argc, char **argv) {
             initialFluidVolume;
         maxFluidVolumeLossPercent =
             std::max(maxFluidVolumeLossPercent, fluidVolumeLossPercent);
+        // Signed: negative while spray lifts the column tops.
+        const double columnVolumeLossPercent =
+            100.0 * (kAnalyticInitialFluidVolume - fluidVolume.columnVolume) /
+            kAnalyticInitialFluidVolume;
         benchmarkCsv << (benchmarkStep + 1U) << ','
                      << benchmarkSimulatedTime << ',' << stepDt << ','
                      << metrics.maxSpeed << ',' << cfl << ','
                      << fluidVolume.volume << ',' << fluidVolumeLossPercent
                      << ',' << fluidVolume.meanFluidDensityRatio << ','
+                     << fluidVolume.columnVolume << ','
+                     << columnVolumeLossPercent << ','
                      << initialEstimatedVolume << ','
                      << metrics.estimatedFluidVolume << ','
                      << volumeLossPercent << ','
@@ -2668,6 +2683,9 @@ int main(int argc, char **argv) {
                     << "Fluid volume loss final / max: "
                     << fluidVolumeLossPercent << "% / "
                     << maxFluidVolumeLossPercent << "%\n"
+                    << "Final settled-layer bound: volume <= "
+                    << fluidVolume.columnVolume << ", loss >= "
+                    << columnVolumeLossPercent << "%\n"
                     << "Maximum occupied-cell volume error estimate: "
                     << maxVolumeErrorPercent << "%\n"
                     << "Final P2G deposited particles / delta: "
