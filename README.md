@@ -17,13 +17,16 @@ make.bat build
 make.bat test
 make.bat preview 500000 32
 make.bat preview 50000 24 particles
-make.bat bench-preview 500000 60 results\sustained_preview_500k_32.csv 32
-make.bat bench-preview 50000 600 results\particles_50k.csv 24 standard particles
-make.bat bench-cpu 50000 600 0.1 results\cpu_dam_break_50k.csv 24 40
+make.bat bench-preview 500000 60 results\_scratch\sustained_preview_500k_32.csv 32
+make.bat bench-preview 50000 600 results\_scratch\particles_50k.csv 24 standard particles
+make.bat bench-cpu 50000 600 0.1 results\_scratch\cpu_dam_break_50k.csv 24 40
 make.bat bench-pair-gpu 50000 600 0.1 cfl01 24 40 3
 ```
 
-Run `make.bat help` for flow and visible benchmark commands.
+Run `make.bat help` for flow and visible benchmark commands. Ad-hoc runs below
+write to `results\_scratch\` (git-ignored); experiments worth keeping go in
+their own `results/<date>_<name>/` folder, described in
+[`results/README.md`](results/README.md).
 
 ## CPU FLIP comparison
 
@@ -40,9 +43,9 @@ The CPU benchmark can now run either the standard branch or the prototype
 ST-FLIP branch with the same scene and solver settings:
 
 ```powershell
-make.bat bench-cpu 50000 600 0.1 results\cpu_standard.csv 24 40 standard
-make.bat bench-cpu 50000 600 0.1 results\cpu_stflip.csv 24 40 st-flip
-make.bat bench-pair-cpu 50000 600 0.1 results\cpu_pair 24 40
+make.bat bench-cpu 50000 600 0.1 results\_scratch\cpu_standard.csv 24 40 standard
+make.bat bench-cpu 50000 600 0.1 results\_scratch\cpu_stflip.csv 24 40 st-flip
+make.bat bench-pair-cpu 50000 600 0.1 results\_scratch\cpu_pair 24 40
 ```
 
 `bench-pair-cpu` exports `cpu_pair-standard.csv` and
@@ -59,8 +62,8 @@ Run CPU and GPU back-to-back with matching arguments to avoid measuring them
 under simultaneous load:
 
 ```powershell
-make.bat bench-cpu 50000 600 0.1 results\cpu_dambreak_50k_cfl01.csv 24 40
-make.bat bench-flow 50000 600 0.1 results\gpu_dambreak_50k_cfl01.csv 24
+make.bat bench-cpu 50000 600 0.1 results\_scratch\cpu_dambreak_50k_cfl01.csv 24 40
+make.bat bench-flow 50000 600 0.1 results\_scratch\gpu_dambreak_50k_cfl01.csv 24
 ```
 
 For CPU/GPU speedup, compare CPU `step_wall_time_ms` with GPU
@@ -79,17 +82,17 @@ resolution (default `40`). For a pressure-solver ablation, keep the particle
 count, step count, CFL, and grid fixed:
 
 ```powershell
-make.bat bench-flow 50000 600 0.1 results\jacobi_20.csv 24 20
-make.bat bench-flow 50000 600 0.1 results\jacobi_50.csv 24 50
-make.bat bench-flow 50000 600 0.1 results\jacobi_100.csv 24 100
+make.bat bench-flow 50000 600 0.1 results\_scratch\jacobi_20.csv 24 20
+make.bat bench-flow 50000 600 0.1 results\_scratch\jacobi_50.csv 24 50
+make.bat bench-flow 50000 600 0.1 results\_scratch\jacobi_100.csv 24 100
 ```
 
 GPU flow and visible benchmarks accept an optional method after the Jacobi
 iteration count:
 
 ```powershell
-make.bat bench-flow 50000 600 0.1 results\gpu_standard.csv 24 40 standard
-make.bat bench-flow 50000 600 0.1 results\gpu_stflip.csv 24 40 st-flip
+make.bat bench-flow 50000 600 0.1 results\_scratch\gpu_standard.csv 24 40 standard
+make.bat bench-flow 50000 600 0.1 results\_scratch\gpu_stflip.csv 24 40 st-flip
 ```
 
 `standard` is the GPU FLIP/PIC baseline. `st-flip` adds deterministic temporal
@@ -106,11 +109,13 @@ grid, adaptive timestep policy, FLIP/PIC blend, and Jacobi iteration count
 fixed. The `standard` branch remains available as the baseline.
 
 For repeated paired GPU runs, `bench-pair-gpu` alternates the order of the two
-methods to reduce order/clock bias and writes one CSV per method per repeat:
+methods to reduce order/clock bias and writes one CSV per method per repeat
+into a new `results/<date>_<tag>/raw/` folder, with a `manifest.json` that
+records the commit, device, and parameters (see `results/README.md`):
 
 ```powershell
 make.bat bench-pair-gpu 50000 600 0.1 cfl01 24 40 3
-python tools\compare_density_profiles.py results\gpu_cfl01_r1_standard.csv results\gpu_cfl01_r1_st-flip.csv
+python tools\compare_density_profiles.py results\<date>_cfl01\raw\gpu_cfl01_r1_standard.csv results\<date>_cfl01\raw\gpu_cfl01_r1_st-flip.csv
 ```
 
 The analyzer linearly interpolates the reference's 16 vertical particle-slice
@@ -206,7 +211,7 @@ to reduce particle-scale lumps. Run the adaptive-CFL compute-only benchmark
 and write per-step measurements to CSV:
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark 50000 1800 0.1 results\dam_break_cfl01.csv
+build\Release\cg_particle_preview.exe --benchmark 50000 1800 0.1 results\_scratch\dam_break_cfl01.csv
 ```
 
 The arguments are particle count, step count, target CFL, and CSV path. This
@@ -224,7 +229,7 @@ liquid surface mesh. Add a final `particles` argument after the optional
 simulation method to render points instead, for example:
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark-visible 50000 600 0.1 results\visible_particles.csv 24 40 standard particles
+build\Release\cg_particle_preview.exe --benchmark-visible 50000 600 0.1 results\_scratch\visible_particles.csv 24 40 standard particles
 ```
 
 Its title displays step progress, current CFL, and
@@ -234,14 +239,14 @@ closing the window early marks the run as incomplete.
 For a sustained rendering and frame-rate measurement, run:
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark-preview 50000 600 results\sustained_preview_50k.csv
+build\Release\cg_particle_preview.exe --benchmark-preview 50000 600 results\_scratch\sustained_preview_50k.csv
 ```
 
 The grid defaults to `24^3`. Add a final grid-resolution argument of `24`, `32`,
 or `40` to compare how simulation-grid density affects scaling; for example:
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark-preview 500000 60 results\sustained_preview_500k_32.csv 32
+build\Release\cg_particle_preview.exe --benchmark-preview 500000 60 results\_scratch\sustained_preview_500k_32.csv 32
 ```
 
 Higher grid resolutions shorten per-cell lists and reduce repeated gather

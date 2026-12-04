@@ -26,7 +26,7 @@ if(WIN32)
     set(CG_SURFACE_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.vert.spv")
     set(CG_SURFACE_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.frag.spv")
     foreach(CG_POINT_STAGE IN ITEMS vert frag)
-        set(CG_POINT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/points.${CG_POINT_STAGE}")
+        set(CG_POINT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/render/points.${CG_POINT_STAGE}")
         set(CG_POINT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/points.${CG_POINT_STAGE}.spv")
         add_custom_command(
             OUTPUT "${CG_POINT_OUTPUT}"
@@ -38,7 +38,7 @@ if(WIN32)
         )
     endforeach()
     foreach(CG_SURFACE_STAGE IN ITEMS vert frag)
-        set(CG_SURFACE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface.${CG_SURFACE_STAGE}")
+        set(CG_SURFACE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/render/surface.${CG_SURFACE_STAGE}")
         set(CG_SURFACE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/surface.${CG_SURFACE_STAGE}.spv")
         add_custom_command(
             OUTPUT "${CG_SURFACE_OUTPUT}"
@@ -52,7 +52,7 @@ if(WIN32)
     set(CG_ENVIRONMENT_VERTEX_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.vert.spv")
     set(CG_ENVIRONMENT_FRAGMENT_SPV "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.frag.spv")
     foreach(CG_ENVIRONMENT_STAGE IN ITEMS vert frag)
-        set(CG_ENVIRONMENT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/environment.${CG_ENVIRONMENT_STAGE}")
+        set(CG_ENVIRONMENT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/render/environment.${CG_ENVIRONMENT_STAGE}")
         set(CG_ENVIRONMENT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/environment.${CG_ENVIRONMENT_STAGE}.spv")
         add_custom_command(
             OUTPUT "${CG_ENVIRONMENT_OUTPUT}"
@@ -88,7 +88,7 @@ if(NOT Vulkan_GLSLC_EXECUTABLE)
     message(FATAL_ERROR "The Vulkan SDK glslc compiler is required.")
 endif()
 
-set(CG_SMOKE_SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan_smoke.comp")
+set(CG_SMOKE_SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compute/vulkan_smoke.comp")
 set(CG_SMOKE_SHADER_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/vulkan_smoke.comp.spv")
 
 add_custom_command(
@@ -108,23 +108,23 @@ add_dependencies(cg_fluid_headless cg_fluid_shaders)
 
 # Compiles the particle preview pass and the existing FLIP compute passes.
 set(CG_SIMULATION_SHADER_SOURCES
-    shaders/particle_advection.comp
-    shaders/grid_clear.comp
-    shaders/p2g_bin.comp
-    shaders/grid_normalize.comp
-    shaders/p2g.comp
-    shaders/g2p.comp
-    shaders/advection.comp
-    shaders/divergence.comp
-    shaders/pressure_clear.comp
-    shaders/pressure_jacobi.comp
-    shaders/velocity_projection.comp
-    shaders/velocity_extrapolate_layer1.comp
-    shaders/velocity_extrapolate_layer2.comp
-    shaders/surface_clear.comp
-    shaders/surface_splat.comp
-    shaders/surface_blur.comp
-    shaders/marching_cubes.comp
+    shaders/compute/particle_advection.comp
+    shaders/compute/grid_clear.comp
+    shaders/compute/p2g_bin.comp
+    shaders/compute/grid_normalize.comp
+    shaders/compute/p2g.comp
+    shaders/compute/g2p.comp
+    shaders/compute/advection.comp
+    shaders/compute/divergence.comp
+    shaders/compute/pressure_clear.comp
+    shaders/compute/pressure_jacobi.comp
+    shaders/compute/velocity_projection.comp
+    shaders/compute/velocity_extrapolate_layer1.comp
+    shaders/compute/velocity_extrapolate_layer2.comp
+    shaders/compute/surface_clear.comp
+    shaders/compute/surface_splat.comp
+    shaders/compute/surface_blur.comp
+    shaders/compute/marching_cubes.comp
 )
 set(CG_SIMULATION_SHADER_OUTPUTS)
 foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)
@@ -136,13 +136,13 @@ foreach(CG_SHADER_SOURCE IN LISTS CG_SIMULATION_SHADER_SOURCES)
                 "${CMAKE_CURRENT_BINARY_DIR}/shaders"
         COMMAND "${Vulkan_GLSLC_EXECUTABLE}"
                 --target-env=vulkan1.3
-                -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders/include"
                 -o "${CG_SHADER_OUTPUT}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/${CG_SHADER_SOURCE}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${CG_SHADER_SOURCE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.glsl"
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/obstacles.glsl"
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/velocity_extrapolate.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/include/common.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/include/obstacles.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/include/velocity_extrapolate.glsl"
         VERBATIM
     )
     list(APPEND CG_SIMULATION_SHADER_OUTPUTS "${CG_SHADER_OUTPUT}")

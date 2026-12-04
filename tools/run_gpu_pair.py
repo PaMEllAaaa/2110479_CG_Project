@@ -1,8 +1,13 @@
 """Run repeated, alternating Standard FLIP and ST-FLIP GPU benchmarks."""
 
 import argparse
+import datetime
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from results_manifest import git_state, write_manifest  # noqa: E402
 
 
 def check_device(csv_path, required):
@@ -32,7 +37,23 @@ def main():
     parser.add_argument("--jacobi", type=int, default=40)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--tag", required=True, help="Output filename prefix")
-    parser.add_argument("--output-dir", type=Path, default=Path("results"))
+    parser.add_argument(
+        "--experiment",
+        help="Experiment name. Writes CSVs to results/<date>_<name>/raw/ and "
+        "a manifest.json (commit, device, params) next to raw/",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("results/_scratch"),
+        help="Where CSVs go when --experiment is not given (git-ignored)",
+    )
+    parser.add_argument(
+        "--results-root",
+        type=Path,
+        default=Path("results"),
+        help="Parent folder for --experiment folders",
+    )
     parser.add_argument(
         "--exe",
         type=Path,
@@ -54,7 +75,35 @@ def main():
     if not args.exe.is_file():
         parser.error(f"GPU benchmark executable not found: {args.exe}")
 
+    exp_dir = None
+    if args.experiment:
+        date = datetime.date.today().isoformat()
+        exp_dir = args.results_root / f"{date}_{args.experiment}"
+        args.output_dir = exp_dir / "raw"
+        if args.output_dir.is_dir() and any(args.output_dir.glob("*.csv")):
+            parser.error(f"{args.output_dir} already has CSVs; pick a new "
+                         "--experiment name so runs are not mixed")
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    # Record the tree state before running, so later edits are not attributed
+    # to this data.
+    git = git_state()
+    started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    command = [Path(sys.executable).name, *sys.argv]
+    params = {
+        "particles": args.particles,
+        "steps": args.steps,
+        "target_cfl": args.target_cfl,
+        "grid": args.grid,
+        "jacobi_iterations": args.jacobi,
+        "repeats": args.repeats,
+        "tag": args.tag,
+        "methods": ["standard", "st-flip"],
+        "order": "alternating per repeat",
+        "require_gpu": args.require_gpu,
+    }
+    if exp_dir is not None and git["dirty"]:
+        print("warning: working tree has uncommitted changes; the manifest "
+              "records them as dirty_files", flush=True)
     methods = ("standard", "st-flip")
     for repeat in range(1, args.repeats + 1):
         order = methods if repeat % 2 else tuple(reversed(methods))
@@ -76,6 +125,11 @@ def main():
             print(f"Run {repeat}/{args.repeats}: {method} -> {csv_path}", flush=True)
             subprocess.run(command, check=True)
             check_device(csv_path, args.require_gpu)
+            if exp_dir is not None:
+                write_manifest(exp_dir, command=command, params=params, git=git,
+                               created=started)
+    if exp_dir is not None:
+        print(f"Manifest: {exp_dir / 'manifest.json'}", flush=True)
 
 
 if __name__ == "__main__":

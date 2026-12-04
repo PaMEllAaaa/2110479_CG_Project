@@ -89,7 +89,7 @@ the floor. This is a substantial improvement over the old CFL-5 run, but
 still does not establish physical accuracy or meet the 60-FPS target.
 
 ```powershell
-build\Release\cg_particle_preview.exe --benchmark 50000 600 0.1 results\dam_break_cfl01.csv
+build\Release\cg_particle_preview.exe --benchmark 50000 600 0.1 results\_scratch\dam_break_cfl01.csv
 ```
 
 At target CFL 1, the 120-step run reached a maximum measured CFL of 1.23 and

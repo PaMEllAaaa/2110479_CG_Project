@@ -153,7 +153,7 @@ Based on the $24$ experimental runs on the RTX 4060, the key takeaways are:
 
 ## 6. Scope of Experimental Results
 
-This summary is based on $24$ CSV files from `results/jacobi.zip`, covering $4$ Jacobi iteration counts, $2$ methods, and $3$ repeats per configuration, averaged over $600$ simulation steps per run, all on the NVIDIA GeForce RTX 4060 Laptop GPU. It replaces the earlier version of this experiment, which ran on Intel UHD Graphics with the previous solver configuration on a $24^3$ grid; those results are not comparable to these. These findings are suitable for analyzing relative trends within the same test suite, but GPU frame times should not be directly compared against external benchmarks where step counts, configurations, simulation states, or hardware/runtime environments differ.
+This summary is based on $24$ CSV files in `results/2026-12-04_jacobi_rtx4060/raw/` (provenance in its `manifest.json`), covering $4$ Jacobi iteration counts, $2$ methods, and $3$ repeats per configuration, averaged over $600$ simulation steps per run, all on the NVIDIA GeForce RTX 4060 Laptop GPU. It replaces the earlier version of this experiment, which ran on Intel UHD Graphics with the previous solver configuration on a $24^3$ grid; those results are not comparable to these. These findings are suitable for analyzing relative trends within the same test suite, but GPU frame times should not be directly compared against external benchmarks where step counts, configurations, simulation states, or hardware/runtime environments differ.
 
 The sweep can be reproduced with:
 

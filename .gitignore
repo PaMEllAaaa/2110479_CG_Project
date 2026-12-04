@@ -1,4 +1,12 @@
 build/*
 __pycache__/
 *.py[cod]
-results/*.csv
+
+# Results: experiment folders (raw/, derived/, manifest.json) are committed.
+# Throwaway runs go to results/_scratch/, which stays local.
+results/_scratch/*
+!results/_scratch/.gitkeep
+# Archives duplicate the raw CSVs and bloat history on every rerun.
+results/**/*.zip
+# Older ad-hoc runs (pre-RK3 solver, mixed settings) stay local only.
+results/legacy/

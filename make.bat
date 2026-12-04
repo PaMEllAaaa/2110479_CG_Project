@@ -63,7 +63,7 @@ set "REPEATS=%~8"
 if "%GRID%"=="" set "GRID=24"
 if "%JACOBI%"=="" set "JACOBI=40"
 if "%REPEATS%"=="" set "REPEATS=3"
-python tools\run_gpu_pair.py --particles %2 --steps %3 --target-cfl %4 --tag "%~5" --grid %GRID% --jacobi %JACOBI% --repeats %REPEATS%
+python tools\run_gpu_pair.py --particles %2 --steps %3 --target-cfl %4 --tag "%~5" --experiment "%~5" --grid %GRID% --jacobi %JACOBI% --repeats %REPEATS%
 goto exit
 
 :usage
@@ -77,6 +77,7 @@ echo   make.bat bench-preview ^<particles^> ^<frames^> ^<csv^> [grid] [method] [
 echo   make.bat bench-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv^> [grid] [jacobi-iterations] [standard^|st-flip]
 echo   make.bat bench-pair-cpu ^<particles^> ^<steps^> ^<target-cfl^> ^<csv-base^> [grid] [jacobi-iterations]
 echo   make.bat bench-pair-gpu ^<particles^> ^<steps^> ^<target-cfl^> ^<tag^> [grid] [jacobi-iterations] [repeats]
+echo     (writes results\^<date^>_^<tag^>\raw\ and manifest.json)
 echo Grid resolution can be 24, 32, or 40.
 if not defined RESULT set "RESULT=2"
 goto exit

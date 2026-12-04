@@ -90,6 +90,14 @@ def compare_profiles(reference, candidate):
     return comparisons
 
 
+def default_output(candidate):
+    """Keep raw/ untouched: results computed from raw/ go to derived/."""
+    name = candidate.stem + "_density_profile_error.csv"
+    if candidate.parent.name == "raw":
+        return candidate.parent.parent / "derived" / name
+    return candidate.with_name(name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="Standard FLIP benchmark CSV")
@@ -97,16 +105,15 @@ def main():
     parser.add_argument(
         "--output",
         type=Path,
-        help="Output CSV (default: <candidate>_density_profile_error.csv)",
+        help="Output CSV (default: <candidate>_density_profile_error.csv, "
+        "written to the sibling derived/ folder when the candidate is in raw/)",
     )
     args = parser.parse_args()
 
     comparisons = compare_profiles(
         load_profiles(args.reference), load_profiles(args.candidate)
     )
-    output = args.output or args.candidate.with_name(
-        args.candidate.stem + "_density_profile_error.csv"
-    )
+    output = args.output or default_output(args.candidate)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
