@@ -2,7 +2,7 @@
 
 **Document type:** Preliminary Experimental Results  
 **Project:** ST-FLIP Fluid Simulation  
-**Status:** Working prototype. Jacobi iteration study rerun on the RTX 4060 with the current solver (Section 9). CFL sweep, max stable CFL, speedup per simulated second, and density-profile error against a low-CFL reference are not measured yet (Section 10).  
+**Status:** Working prototype. Jacobi iteration study (Section 9) and CFL sweep (Section 9.5) run on the RTX 4060 with the current solver. Density-profile error against a low-CFL reference is not measured yet (Section 10).  
 **Last updated:** 2026-12-04  
 
 ---
@@ -264,6 +264,24 @@ Both methods fail the $\le 5\%$ criterion. The water packs to about three times 
 
 The correction removes about two-thirds of the loss, and ST-FLIP now ends about $4$ points better than Standard, but both still fail $\le 5\%$. It costs $\approx 4.8\text{ ms}$ per step, and the thicker, moving pool makes the 40-iteration pressure solve converge much less, so divergence numbers are only comparable at the same correction setting.
 
+### 9.5 CFL Sweep, Max Stable CFL and Speedup
+
+$50{,}000$ particles, $40^3$ grid, $40$ Jacobi iterations, density correction on, target CFL $1, 2, 5, 8, 10$, $1{,}800$ steps, $2$ alternating repeats per method on the RTX 4060 ($20$ runs; `results/2026-12-04_cfl_sweep_rtx4060/`, commit `999b8cc`). Full write-up: `docs/st_flip_cfl_sweep_summary.md`.
+
+| Target CFL | Settled volume loss, Standard | Settled volume loss, ST-FLIP | GPU step, Standard | GPU step, ST-FLIP |
+| ---: | ---: | ---: | ---: | ---: |
+| $1$ | $14.3\%$ | $16.4\%$ | $39.5\text{ ms}$ | $40.7\text{ ms}$ |
+| $2$ | $21.1\%$ | $21.2\%$ | $41.0\text{ ms}$ | $41.6\text{ ms}$ |
+| $5$ | $27.1\%$ | $23.3\%$ | $48.1\text{ ms}$ | $44.0\text{ ms}$ |
+| $8$ | $57.8\%$ | $27.4\%$ | $57.4\text{ ms}$ | $47.6\text{ ms}$ |
+| $10$ | $71.8\%$ | $31.9\%$ | $64.8\text{ ms}$ | $51.1\text{ ms}$ |
+
+* **Max stable target CFL is $10$ for both methods** (all repeats stable at every CFL), so C3 and its $\ge 10$ stretch goal are met. No CFL keeps volume loss $\le 5\%$.
+* Above CFL $5$ Standard FLIP's volume loss roughly doubles while ST-FLIP's stays at $27$–$32\%$. Standard's step also slows because P2G (a gather) grows from $6.7$ to $33.8\text{ ms}$ as the compressed water packs more particles per cell.
+* **Speedup per simulated second** (GPU time, steady-state estimate): ST-FLIP CFL $10$ vs Standard CFL $10$ is $1.21\times$, so C5 ($\ge 3\times$) fails; $1.35\times$ against Standard CFL $5$ at similar volume loss, and $2.6\times$ / $5.0\times$ against Standard CFL $2$ / $1$.
+* All $20$ runs report $0$ validation errors and $0$ warnings.
+* Absolute step times are measured at reduced GPU clocks (the first few dozen steps of each run are about $5\times$ faster across every pass); method ratios are comparable, absolute milliseconds overstate real-time cost.
+
 ## 10. Conclusion and Next Steps
 
 The Jacobi iteration study (Section 9, current solver, $24$ runs on the RTX 4060) shows ST-FLIP with lower post-projection divergence RMS than Standard FLIP at $40$, $50$ and $100$ iterations ($19$–$35\%$ lower) and higher divergence at $20$ iterations. The earlier baseline and ablation results (Sections 4–6) used the previous solver and a $24^3$ grid and point the same way, but are not directly comparable.
@@ -279,11 +297,11 @@ Key findings so far:
 
 These proposal criteria have no result yet:
 
-1. **CFL sweep and max stable CFL** (target CFL $1, 2, 5, 8, 10$ for both methods), with rate-stability curves of $\Delta t$ against volume loss and frame time.
-2. **Speedup** as wall time per simulated second, ST-FLIP at a high CFL against Standard FLIP at its max stable CFL (target $\ge 3\times$).
-3. **Density-profile error against a low-CFL Standard reference** for both methods (target $\le 5\%$).
-4. **Volume loss at other CFLs.** CFL $5$ is measured (Section 9.4); the CFL sweep will give the rest.
-5. Repeated ablation runs, validation-error count, VRAM, and ST-FLIP at 1080p.
+1. **Density-profile error against a low-CFL Standard reference** for both methods (target $\le 5\%$).
+2. Particle-count ablation, VRAM, and ST-FLIP at 1080p (measured in preview mode, where GPU clocks stay up).
+
+The CFL sweep, max stable CFL and speedup are now in Section 9.5.
+
 
 ### Planned measurements and analysis tools
 

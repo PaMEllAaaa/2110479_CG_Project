@@ -48,17 +48,24 @@ post-projection divergence RMS about 2.4-2.6 instead of 0.04.
 Experiments on the current solver so far: the Jacobi 20/40/50/100 sweep on
 the RTX 4060 (`results/2026-12-04_jacobi_rtx4060/`, summary in
 `docs/st_flip_jacobi_experiment_summary.md`) and the CFL-5 volume-loss runs
-above. Everything below this section is
+above, and the CFL sweep (target CFL 1/2/5/8/10, 2 repeats, 20 runs;
+`results/2026-12-04_cfl_sweep_rtx4060/`, summary in
+`docs/st_flip_cfl_sweep_summary.md`): both methods are stable up to CFL 10
+(max stable CFL 10, C3 met), settled volume loss is 14-72% for Standard and
+16-32% for ST-FLIP (C4 fails at every CFL; above CFL 5 Standard loses about
+twice as much), and ST-FLIP at CFL 10 is only 1.21x cheaper per simulated
+second than Standard at CFL 10 (C5, >= 3x, fails). All 20 runs had 0
+validation errors and 0 warnings. Benchmark-mode GPU step times are measured
+at reduced GPU clocks (each run's first few dozen steps are about 5x faster
+across every pass), so compare methods by ratio, not absolute milliseconds.
+Everything below this section is
 a chronological record; results there predate these changes unless they say
 otherwise, and the CPU benchmark still uses the old 95% blend and advection.
 
-Not measured yet: the CFL sweep and max stable CFL, speedup per simulated
-second, density-profile error against a low-CFL Standard reference, Vulkan
-validation-error count over a full sweep (each run now records it; see
-"Validation counts" in the README), VRAM, and ST-FLIP at 1080p. The analysis scripts for
-the first three are in `tools/` (`analyze_cfl_sweep.py`,
-`compare_density_to_reference.py`, `analyze_speedup.py`); the planned run
-commands are in `docs/st_flip_experimental_log.md`, Section 10.
+Not measured yet: density-profile error against a low-CFL Standard
+reference (`tools/compare_density_to_reference.py`; planned commands in
+`docs/st_flip_experimental_log.md`, Section 10), the particle-count sweep,
+VRAM, and ST-FLIP at 1080p.
 
 ## Implemented integration and checks
 

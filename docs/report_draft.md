@@ -25,7 +25,12 @@ divergence than Standard FLIP at 40–100 iterations, but twice the divergence
 at 20 iterations. Both methods lose most of their volume at a target CFL of 5
 (73–75%); a position-only density correction reduces that to 27.5% (Standard)
 and 23.6% (ST-FLIP), which still misses the 5% target.
-[[PENDING: one or two sentences on max stable CFL, speedup and density error once the CFL sweep and reference runs are analysed.]]
+In a CFL sweep (1–10, 20 runs) both methods stay stable up to CFL 10, but
+above CFL 5 Standard FLIP loses far more volume (72% vs 32% at CFL 10), so
+ST-FLIP's advantage at large time steps is in volume preservation. Because
+Standard FLIP is also stable at CFL 10, the speedup per simulated second is
+only about 1.2×, short of the 3× target.
+[[PENDING: one sentence on density error once the reference runs are analysed.]]
 
 ---
 
@@ -254,34 +259,63 @@ compressing the fluid, rather than only moving particles back afterwards.
 
 ### 5.3 CFL sweep and max stable CFL
 
-[[PENDING: CFL sweep running on the RTX 4060, expected to finish around 1:40 AM (2026-12-05).
-Setup: results/2026-12-04_cfl_sweep_rtx4060/, commit 999b8cc (clean tree, density correction ON),
-target CFL 1, 2, 5, 8, 10; 1,800 steps; 40³; Jacobi 40; 50,000 particles; 2 repeats per method; --keep-going.
-Run `python tools/analyze_cfl_sweep.py results/2026-12-04_cfl_sweep_rtx4060` and fill:]]
+Setup: 50,000 particles, 40³, Jacobi 40, density correction ON, target CFL
+1, 2, 5, 8, 10, 1,800 steps, 2 repeats per method (20 runs). Data:
+`results/2026-12-04_cfl_sweep_rtx4060/` (commit `999b8cc`). Full
+write-up: `docs/st_flip_cfl_sweep_summary.md`.
 
-| Target CFL | Method | Stable? | Realized mean / P95 CFL | Volume loss (first 3 s) | GPU step (ms) |
-| --: | :-- | :-: | --: | --: | --: |
-| 1 | Standard | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
-| 1 | ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
-| 2 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
-| 5 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
-| 8 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
-| 10 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| Target CFL | Method | Stable? | Realized mean / P95 CFL | Volume loss at 3 s | Volume loss, settled (tail) | GPU step (ms) |
+| --: | :-- | :-: | --: | --: | --: | --: |
+| 1 | Standard | 2/2 | 0.88 / 1.00 | 13.8% | 14.3% | 39.5 |
+| 1 | ST-FLIP | 2/2 | 0.86 / 1.04 | 13.0% | 16.4% | 40.7 |
+| 2 | Standard | 2/2 | 1.74 / 2.08 | 21.3% | 21.1% | 41.0 |
+| 2 | ST-FLIP | 2/2 | 1.72 / 2.11 | 20.8% | 21.2% | 41.6 |
+| 5 | Standard | 2/2 | 4.68 / 5.37 | 29.3% | 27.1% | 48.1 |
+| 5 | ST-FLIP | 2/2 | 4.55 / 5.40 | 28.0% | 23.3% | 44.0 |
+| 8 | Standard | 2/2 | 7.31 / 8.23 | 54.0% | 57.8% | 57.4 |
+| 8 | ST-FLIP | 2/2 | 7.39 / 8.50 | 32.4% | 27.4% | 47.6 |
+| 10 | Standard | 2/2 | 8.66 / 9.46 | 69.5% | 71.8% | 64.8 |
+| 10 | ST-FLIP | 2/2 | 9.28 / 10.5 | 31.8% | 31.9% | 51.1 |
 
-Max stable CFL: Standard [[PENDING]], ST-FLIP [[PENDING]].
-Highest CFL with volume loss ≤ 5%: [[PENDING]].
+Max stable CFL: Standard **10**, ST-FLIP **10** (C3 met, stretch goal ≥ 10 met by both).
+Highest CFL with volume loss ≤ 5%: none for either method.
 "Stable" means the run wrote every step with finite values, max particle speed
 < 10 m/s, no particle left the grid, and ≤ 0.5% of particles inside obstacles;
 max stable CFL is the highest target at which every repeat, and every lower
 target, is stable.
 
-[[FIGURE: dt vs volume loss and dt vs frame time (rate-stability curves)]]
+Neither method blows up, so the difference is in volume: up to CFL 5 the two
+lose about the same, and above it Standard FLIP's loss doubles (58% at CFL 8,
+72% at CFL 10) while ST-FLIP's stays at 27–32%. Standard's GPU step also grows
+with CFL (39 → 65 ms) because P2G slows from 6.7 to 33.8 ms: P2G is a gather
+whose cost grows with particles per cell, and the compressed water packs
+about four times as many particles into each cell. ST-FLIP's P2G only reaches
+17.8 ms. Absolute step times are inflated by low GPU clocks in benchmark mode
+(see `docs/st_flip_cfl_sweep_summary.md` Section 5); ratios are comparable.
+
+[[FIGURE: rate-stability curves, `results/2026-12-04_cfl_sweep_rtx4060/derived/cfl_dt_vs_volume.svg` and `cfl_dt_vs_frame_time.svg`]]
 
 ### 5.4 Speedup per simulated second
 
-[[PENDING: run `python tools/analyze_speedup.py results/2026-12-04_cfl_sweep_rtx4060` after the sweep.
-Report ms of GPU time per simulated second over the first 3 s (dam-break phase), ST-FLIP at its highest
-stable CFL vs Standard FLIP at its max stable CFL. Target ≥ 3×.]]
+Cost is GPU time per simulated second in the dam-break phase (first 3 s),
+estimated as the whole-run mean GPU step divided by the mean dt in the first
+3 s. (`tools/analyze_speedup.py` sums the step times inside the 3 s window
+instead; at CFL ≥ 8 that window is only about 60 steps, most of them run
+before the GPU clocks down, so it is noisy: 1.6×, range 0.9–4.1×, for the
+first row.)
+
+| Comparison | GPU speedup | Volume loss, settled (Std / ST) |
+| :-- | --: | :-- |
+| ST-FLIP CFL 10 vs Standard CFL 10 (both at max stable CFL) | **1.21×** | 71.8% / 31.9% |
+| ST-FLIP CFL 8 vs Standard CFL 5 (similar volume loss) | 1.35× | 27.1% / 27.4% |
+| ST-FLIP CFL 10 vs Standard CFL 2 | 2.62× | 21.1% / 31.9% |
+| ST-FLIP CFL 10 vs Standard CFL 1 | 5.02× | 14.3% / 31.9% |
+
+C5 fails: Standard FLIP is itself stable at CFL 10, so ST-FLIP can only win
+through cheaper steps, about 1.2×. The ≥ 3× numbers appear only against
+Standard at CFL 1–2, which is not its max stable CFL. What ST-FLIP does offer
+is quality per cost: at CFL 10 it is 1.2× cheaper and keeps more than twice as
+much water.
 
 ### 5.5 Slice-density error vs. a low-CFL reference
 
@@ -331,11 +365,9 @@ counts.
 ### 5.9 Vulkan validation
 
 Every preview mode (surface, particles, method switch) ran with 0 validation
-errors and 0 warnings in smoke tests on the RTX 4060. In the CFL sweep, the
-five runs finished so far (repeat 1: CFL 1 and 2 for both methods, CFL 5
-Standard) report
-`validation_errors=0, validation_warnings=0` (one loader `general_message`
-each). [[PENDING: final count over all sweep runs.]]
+errors and 0 warnings in smoke tests on the RTX 4060. All 20 CFL-sweep runs
+report `validation_errors=0, validation_warnings=0` (one loader
+`general_message` each, the OBS hook duplicate-layer notice).
 
 ---
 
@@ -345,13 +377,13 @@ each). [[PENDING: final count over all sweep runs.]]
 | :-: | :-- | :-- | :-- | :-- | :-: |
 | C1 | Frame time @1080p | ≤ 16.6 ms | 7.08 ms (old solver, 24³); [[PENDING current]] | [[PENDING]] | **Pending** (likely fail at 40³: sim step alone 36–48 ms) |
 | C2 | Slice-density error vs. low-CFL ref | ≤ 5% | [[PENDING]] | [[PENDING]] | **Pending** |
-| C3 | Max stable CFL | ≥ 5 | [[PENDING]] | [[PENDING]] | **Pending** (sweep running) |
+| C3 | Max stable CFL | ≥ 5 | 10 | 10 | **Pass** (stretch ≥ 10 met by both) |
 | C4 | Volume loss, CFL 5 | ≤ 5% | 73.3% → 27.5% with correction | 74.7% → 23.6% with correction | **Fail** |
-| C5 | Speedup per simulated second | ≥ 3× | (baseline) | [[PENDING]] | **Pending** |
-| C6 | Validation errors | 0 | 0 (smoke tests, 3 sweep runs so far) | 0 (smoke tests, 2 sweep runs so far) | **Pass so far**, [[PENDING full sweep]] |
+| C5 | Speedup per simulated second | ≥ 3× | (baseline, CFL 10) | 1.21× (CFL 10) | **Fail** |
+| C6 | Validation errors | 0 | 0 (smoke tests, 10 sweep runs) | 0 (smoke tests, 10 sweep runs) | **Pass** |
 | C7 | VRAM | [[CHECK target]] | [[PENDING]] | [[PENDING]] | **Pending** |
 | – | Jacobi ablation | – | div 0.45 → 0.051 (20 → 100 it.) | div 1.01 → 0.042; 19–35% below Standard at ≥ 40 it. | **Done** |
-| – | CFL ablation | – | [[PENDING]] | [[PENDING]] | **Pending** |
+| – | CFL ablation | – | stable to 10; loss 14% → 72% (CFL 1 → 10) | stable to 10; loss 16% → 32% (CFL 1 → 10) | **Done** |
 | – | Particle-count ablation | – | [[PENDING]] | [[PENDING]] | **Pending** |
 
 ---

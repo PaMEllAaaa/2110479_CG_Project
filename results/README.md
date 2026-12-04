@@ -14,6 +14,7 @@ results/
 
 | Folder | Contents |
 | --- | --- |
+| `2026-12-04_cfl_sweep_rtx4060/` | CFL sweep, target CFL 1/2/5/8/10, Standard vs ST-FLIP, 2 repeats, 50k particles, 40^3 grid, 1,800 steps, Jacobi 40, density correction on, RTX 4060 Laptop, commit `999b8cc`. `derived/` from `tools/analyze_cfl_sweep.py` and `tools/analyze_speedup.py`. Summary: `docs/st_flip_cfl_sweep_summary.md`. |
 | `2026-12-04_volume_cfl5_density_corr_rtx4060/` | Same as the row below with the density correction on (commit `859b31d`): the "after" for the volume-loss comparison. `derived/` from `tools/summarize_volume.py`. Summary: `docs/st_flip_volume_experiment_summary.md` Section 7. |
 | `2026-12-04_volume_cfl5_rtx4060/` | Volume loss, Standard vs ST-FLIP, 3 repeats, 50k particles, 40^3 grid, target CFL 5, 1,800 steps, Jacobi 40, RTX 4060 Laptop, commit `8d6b889`. `derived/` from `tools/summarize_volume.py`. Summary: `docs/st_flip_volume_experiment_summary.md`. |
 | `2026-12-04_jacobi_rtx4060/` | Jacobi 20/40/50/100 sweep, Standard vs ST-FLIP, 3 repeats, 50k particles, 40^3 grid, target CFL 5, 600 steps, RTX 4060 Laptop. Summary: `docs/st_flip_jacobi_experiment_summary.md`. |
