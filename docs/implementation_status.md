@@ -62,10 +62,12 @@ Everything below this section is
 a chronological record; results there predate these changes unless they say
 otherwise, and the CPU benchmark still uses the old 95% blend and advection.
 
-Not measured yet: density-profile error against a low-CFL Standard
-reference (`tools/compare_density_to_reference.py`; planned commands in
-`docs/st_flip_experimental_log.md`, Section 10), the particle-count sweep,
-VRAM, and ST-FLIP at 1080p.
+Measured since: density-profile error against a CFL 0.25 Standard reference
+and 1080p frame time for both methods
+(`docs/st_flip_density_and_1080p_summary.md`), and the particle-count sweep
+with GPU memory (`docs/st_flip_particle_sweep_summary.md`; the preview and
+benchmark CSVs now carry `# vram_*` lines, and the preview benchmark no longer
+records frames whose swapchain was out of date).
 
 ## Implemented integration and checks
 

@@ -311,6 +311,24 @@ Reference: Standard FLIP at target CFL $0.25$, $50{,}000$ particles, $40^3$ grid
 * **Benchmark-mode milliseconds (Sections 9.2–9.5) are about $4.5$–$7\times$ higher than preview.** Benchmark mode spends about $250\text{ ms}$ on the CPU per step (readback and volume metric), so the GPU idles and starts each step from a low-power state; every pass slows by a similar factor (Jacobi $7.0$ vs $1.0\text{ ms}$, density correction $5.2$ vs $0.77\text{ ms}$). Ratios measured within benchmark mode remain comparable.
 * Limits: fixed $\Delta t$ rather than CFL $5$–$10$ (Standard's benchmark step grows $1.64\times$ from CFL $1$ to $10$, which would give roughly $13\text{ ms}$, an estimate); $50$k particles only; preview runs have validation off.
 
+### 9.8 Particle-Count Sweep and GPU Memory (Ablation 3)
+
+`--benchmark-preview` at a verified $1920\times1080$ swapchain, fixed $\Delta t = 1/60\text{ s}$, $40^3$ grid, $40$ Jacobi iterations, density correction on, $1{,}800$ frames after $120$ warm-up frames, $3$ repeats per count and method ($6$ at $500$k), alternating method order, GPU at P0 $2.5\text{ GHz}$ throughout (`results/2026-12-05_particle_sweep_rtx4060/`, commit `cd6d79a` plus uncommitted memory reporting in `src/particle_preview.cpp`). Full write-up: `docs/st_flip_particle_sweep_summary.md`.
+
+| Particles | Standard: mean / P95 GPU frame | ST-FLIP: mean / P95 GPU frame | P2G (Std / ST) | App VRAM / system RAM | Process VRAM |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| $50$k | $7.79$ / $8.56\text{ ms}$ | $7.94$ / $8.70\text{ ms}$ | $1.24$ / $1.29\text{ ms}$ | $75.3$ / $5.7\text{ MiB}$ | $282\text{ MiB}$ |
+| $100$k | $9.47$ / $10.47\text{ ms}$ | $9.55$ / $10.56\text{ ms}$ | $1.90$ / $2.03\text{ ms}$ | $76.2$ / $7.2\text{ MiB}$ | $283\text{ MiB}$ |
+| $250$k | $14.34$ / $16.14\text{ ms}$ | $14.57$ / $16.28\text{ ms}$ | $4.48$ / $4.60\text{ ms}$ | $79.1$ / $11.8\text{ MiB}$ | $287\text{ MiB}$ |
+| $500$k | $24.76$ / $26.94\text{ ms}$ | $24.58$ / $26.71\text{ ms}$ | $11.36$ / $10.92\text{ ms}$ | $83.9$ / $19.4\text{ MiB}$ | $294\text{ MiB}$ |
+
+* **C1 ($\le 16.6\text{ ms}$) holds up to $250$k particles** for both methods (P95 $16.1$–$16.5\text{ ms}$, little margin) and fails at $500$k ($\approx 25\text{ ms}$, $40$ FPS). Frame time grows $3.7$–$3.8\text{ ms}$ per $100$k particles on a fixed $5.6$–$5.8\text{ ms}$.
+* **ST-FLIP and Standard cost the same at every count** ($-1\%$ to $+2\%$, inside the run spread) and use the same memory.
+* **Per-particle passes dominate above $100$k** (P2G $\approx 2.2$, advection $0.9$, G2P $0.4$, density correction $0.3\text{ ms}$ per $100$k); grid, Jacobi and projection stay flat at $\approx 4.2\text{ ms}$.
+* **Memory:** $52$ B per particle ($32$ B particle in system RAM, $20$ B of P2G buffers in VRAM); fixed $74\text{ MiB}$ VRAM, mostly the surface-mesh vertex buffer ($65\text{ MiB}$). Under $0.3\text{ GiB}$ per process at $500$k.
+* **The mapped simulation buffers, including the particle buffer, are in system RAM** (the first `HOST_VISIBLE | HOST_COHERENT` type is on heap 1), so the GPU reads them over PCIe. At $500$k P2G gather varies from $4.2$ to $11.7\text{ ms}$ between launches but is constant within a run; this placement is the likely (untested) cause.
+* One first-pass run (250k Standard r2) lost its swapchain after frame $600$ and repeated stale timestamps for $1{,}200$ frames; it was rerun and moved to `incomplete/`. The app now skips such frames (`# skipped_out_of_date_frames`), and the summarizer drops runs with more than $1\%$ repeated timestamps. Two $600$-frame first-pass runs of Section 9.7 show the same artefact; its reported $3{,}600$-frame runs are clean.
+
 ## 10. Conclusion and Next Steps
 
 The Jacobi iteration study (Section 9, current solver, $24$ runs on the RTX 4060) shows ST-FLIP with lower post-projection divergence RMS than Standard FLIP at $40$, $50$ and $100$ iterations ($19$–$35\%$ lower) and higher divergence at $20$ iterations. The earlier baseline and ablation results (Sections 4–6) used the previous solver and a $24^3$ grid and point the same way, but are not directly comparable.
@@ -323,15 +341,16 @@ Key findings so far:
 * **Volume (Section 9.4):** both methods fail the $\le 5\%$ target. With the density correction (`859b31d`) the loss is $27.5\%$ (Standard) and $23.6\%$ (ST-FLIP); without it, at CFL $5$ over $1{,}800$ steps the settled water lost $73.2\%$ (Standard) and $74.7\%$ (ST-FLIP) on the particle-density metric, and at least $79.1\%$ / $81.2\%$ by the settled-layer bound. The loss happens at the floor impact and is unchanged by a fully converged pressure solve.
 * **Density error (Section 9.6):** both methods fail $\le 5\%$ against a CFL $0.25$ reference ($6.5\%$ at CFL $1$); ST-FLIP is closer at CFL $\ge 2$ ($29.7\%$ vs $44.9\%$ at CFL $10$).
 * **1080p (Section 9.7):** both methods run at $7.9\text{ ms}$ per frame (P95 $8.8\text{ ms}$) in the preview, so C1 passes at $50$k particles; benchmark-mode milliseconds are $4.5$–$7\times$ inflated by GPU idle between steps.
+* **Particle count and VRAM (Section 9.8):** C1 holds up to $250$k particles; both methods cost the same up to $500$k ($\approx 25\text{ ms}$) and use under $0.3\text{ GiB}$ of VRAM; P2G dominates at high counts and reads particles from system RAM.
 
 ### Not yet measured
 
 These proposal criteria have no result yet:
 
-1. Particle-count ablation and VRAM.
-2. 1080p frame time above $50$k particles and at CFL $5$–$10$ (the preview steps at a fixed $\Delta t$).
+1. 1080p frame time at CFL $5$–$10$ (the preview steps at a fixed $\Delta t$).
+2. Volume loss and stability above $50$k particles (preview mode has no volume metric).
 
-The CFL sweep, max stable CFL and speedup are in Section 9.5, the density error against a low-CFL reference in Section 9.6 (fails), and 1080p frame time in Section 9.7 (passes at $50$k).
+The CFL sweep, max stable CFL and speedup are in Section 9.5, the density error against a low-CFL reference in Section 9.6 (fails), 1080p frame time in Section 9.7 (passes at $50$k), and the particle-count sweep with VRAM in Section 9.8 (C1 holds up to $250$k).
 
 
 ### Planned measurements and analysis tools
@@ -351,4 +370,4 @@ python tools\analyze_speedup.py results\<date>_cfl_sweep_rtx4060
 * Step counts are estimates from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$. The scripts report any run that ends before the window.
 * `--keep-going` records a run that crashes in `manifest.json` (`params.failed_runs`) and continues, so one blow-up at CFL $10$ does not abort the sweep.
 
-**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM remain.
+**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM are complete (Section 9.8).

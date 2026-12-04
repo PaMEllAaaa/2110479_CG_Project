@@ -33,7 +33,10 @@ only about 1.2×, short of the 3× target.
 Against a CFL 0.25 Standard FLIP reference, neither method meets the 5%
 slice-density target at any tested CFL (6.5% for both at CFL 1), but ST-FLIP
 stays closer at large steps (29.7% vs 44.9% at CFL 10). In the 1080p preview
-both methods run at 7.9 ms per frame (P95 8.8 ms), which meets 60 FPS.
+both methods run at 7.9 ms per frame (P95 8.8 ms), which meets 60 FPS. A
+particle-count sweep (50k–500k) keeps 60 FPS up to 250k particles, costs the
+same for both methods at every count (about 3.8 ms per extra 100k particles),
+and uses under 0.3 GiB of VRAM at 500k.
 
 ---
 
@@ -378,23 +381,67 @@ Data: `results/2026-12-05_preview_1080p_rtx4060/`.
   are not real-time costs.
 - Limits: the preview uses a fixed dt, not CFL 5–10. Standard FLIP's step
   grows 1.64× from CFL 1 to CFL 10 in benchmark mode; applied to 7.9 ms that
-  is roughly 13 ms, still under budget (estimate). Only 50k particles were
-  measured.
+  is roughly 13 ms, still under budget (estimate). Higher particle counts
+  are in Section 5.8 (C1 holds up to 250k).
 
 ### 5.7 VRAM
 
-[[PENDING: VRAM usage for both methods at 50k and 500k particles (e.g. sum of buffer/image allocations
-logged by the app, or VK_EXT_memory_budget heap usage).]]
+The app now logs its own `vkAllocateMemory` total per heap and the
+`VK_EXT_memory_budget` per-process heap usage in every CSV (Section 5.8 runs).
+
+| Particles | App VRAM (device-local) | App system RAM (host-visible) | Process VRAM (memory budget) |
+| --: | --: | --: | --: |
+| 50k | 75.3 MiB | 5.7 MiB | 281.6 MiB |
+| 100k | 76.2 MiB | 7.2 MiB | 282.5 MiB |
+| 250k | 79.1 MiB | 11.8 MiB | 287 MiB |
+| 500k | 83.9 MiB | 19.4 MiB | 293.6 MiB |
+
+- **Identical for both methods**: ST-FLIP stores its time residual in spare
+  components of the existing particle struct.
+- **52 B per particle**: 32 B particle (position, velocity) plus 20 B of
+  per-particle P2G buffers (linked-list index, weight sums). The fixed 74 MiB
+  is mostly the surface-mesh vertex buffer (65 MiB) and the 1080p depth buffer
+  (8.4 MiB). The whole process uses under 0.3 GiB of the 8 GiB card even at
+  500k.
+- **The particle buffer is in system RAM, not VRAM.** The mapped buffers
+  (particles, grid, pressure) request `HOST_VISIBLE | HOST_COHERENT` and get
+  system memory on this GPU, so every pass reads them over PCIe. This likely
+  limits P2G at high counts (Section 5.8); moving particles to device-local
+  memory was not tested.
 
 ### 5.8 Particle-count sweep
 
-[[PENDING: current-solver sweep, e.g. 50k / 100k / 250k / 500k on 40³, both methods, GPU step and per-pass
-breakdown, plus volume loss.]]
+`--benchmark-preview` at 1920×1080, fixed dt 1/60 s, 40³, Jacobi 40, density
+correction ON, 1,800 frames after 120 warm-up frames, 3 repeats per count and
+method (6 at 500k), alternating order, GPU at P0 2.5 GHz. Data:
+`results/2026-12-05_particle_sweep_rtx4060/`; write-up:
+`docs/st_flip_particle_sweep_summary.md`.
+
+| Particles | Standard: mean / P95 | ST-FLIP: mean / P95 | ST / Std | P2G (Std / ST) | Advection | G2P | Grid + solve + projection |
+| --: | --: | --: | --: | --: | --: | --: | --: |
+| 50k | 7.79 / 8.56 ms | 7.94 / 8.70 ms | 1.02 | 1.24 / 1.29 ms | 0.71 ms | 0.34 ms | 4.6 ms |
+| 100k | 9.47 / 10.47 ms | 9.55 / 10.56 ms | 1.01 | 1.90 / 2.03 ms | 1.27 ms | 0.58 ms | 4.6 ms |
+| 250k | 14.34 / 16.14 ms | 14.57 / 16.28 ms | 1.02 | 4.48 / 4.60 ms | 2.72 ms | 1.23 ms | 4.3 ms |
+| 500k | 24.76 / 26.94 ms | 24.58 / 26.71 ms | 0.99 | 11.36 / 10.92 ms | 4.74 ms | 2.24 ms | 4.2 ms |
+
+- **C1 holds up to 250k particles** (P95 16.1–16.5 ms in every 250k run, so
+  with almost no margin); 500k runs at about 25 ms (40 FPS). Frame time grows
+  about 3.7–3.8 ms per 100k particles on a fixed 5.6–5.8 ms.
+- **ST-FLIP costs the same as Standard at every count** (−1% to +2%, within
+  the run-to-run spread).
+- **Per-particle passes dominate above 100k** (P2G about 2.2 ms per 100k,
+  advection 0.9, G2P 0.4, density correction 0.3); grid passes stay flat at
+  about 4.2–4.6 ms because the grid stays 40³.
+- At 500k, P2G gather varies from 4.2 to 11.7 ms between launches but is
+  constant within a run, so 500k got 6 repeats; the likely cause is where the
+  system-RAM particle buffer lands (a guess).
+- Limits: fixed dt, so this is cost per step, not per simulated second;
+  more particles per cell rather than a finer grid; no volume metric in
+  preview mode.
 
 Historical (previous solver, preview mode, fused gather): 500k particles on
 32³ at 1920×1080 measured 49.7 ms mean GPU frame (19.8 FPS), with 19.2 ms
-gather and 7.1 ms binning. P2G gather is the largest pass at high particle
-counts.
+gather and 7.1 ms binning. The current binned P2G halves that frame time.
 
 ### 5.9 Vulkan validation
 
@@ -412,16 +459,16 @@ default, so they are not counted.
 
 | # | Criterion | Target | Standard FLIP | ST-FLIP | Status |
 | :-: | :-- | :-- | :-- | :-- | :-: |
-| C1 | Frame time @1080p | ≤ 16.6 ms | 7.89 ms mean, 8.76 ms P95 (50k, 40³) | 7.90 ms mean, 8.83 ms P95 | **Pass** (50k only; fixed dt 1/60) |
+| C1 | Frame time @1080p | ≤ 16.6 ms | 7.89 ms mean, 8.76 ms P95 (50k, 40³); 16.14 ms P95 at 250k; 26.9 ms at 500k | 7.90 ms mean, 8.83 ms P95 (50k); 16.28 ms P95 at 250k; 26.7 ms at 500k | **Pass up to 250k** (fixed dt 1/60) |
 | C2 | Slice-density error vs. low-CFL ref | ≤ 5% | 6.5% (CFL 1) … 27.2% (CFL 5) … 44.9% (CFL 10) | 6.5% (CFL 1) … 23.6% (CFL 5) … 29.7% (CFL 10) | **Fail** (ST-FLIP closer at CFL ≥ 2) |
 | C3 | Max stable CFL | ≥ 5 | 10 | 10 | **Pass** (stretch ≥ 10 met by both) |
 | C4 | Volume loss, CFL 5 | ≤ 5% | 73.3% → 27.5% with correction | 74.7% → 23.6% with correction | **Fail** |
 | C5 | Speedup per simulated second | ≥ 3× | (baseline, CFL 10) | 1.21× (CFL 10) | **Fail** |
 | C6 | Validation errors | 0 | 0 (smoke tests, 10 sweep runs, 2 reference runs) | 0 (smoke tests, 10 sweep runs) | **Pass** |
-| C7 | VRAM | [[CHECK target]] | [[PENDING]] | [[PENDING]] | **Pending** |
+| C7 | VRAM | [[CHECK target]] | 75 MiB app / 282 MiB process (50k); 84 / 294 MiB (500k) | same as Standard | **Measured** (no target known) |
 | – | Jacobi ablation | – | div 0.45 → 0.051 (20 → 100 it.) | div 1.01 → 0.042; 19–35% below Standard at ≥ 40 it. | **Done** |
 | – | CFL ablation | – | stable to 10; loss 14% → 72% (CFL 1 → 10) | stable to 10; loss 16% → 32% (CFL 1 → 10) | **Done** |
-| – | Particle-count ablation | – | [[PENDING]] | [[PENDING]] | **Pending** |
+| – | Particle-count ablation | – | 7.8 → 24.8 ms (50k → 500k), +3.8 ms per 100k | 7.9 → 24.6 ms, +3.7 ms per 100k | **Done** (same cost) |
 
 ---
 
@@ -439,7 +486,8 @@ default, so they are not counted.
   correction; with it, ST-FLIP is about 4 points better.
 - **Cost.** ST-FLIP costs 3–5% more GPU time per step at 40–100 Jacobi
   iterations in benchmark mode; in the 1080p preview the two cost the same
-  (7.9 ms per frame), well inside the 16.6 ms budget at 50k particles.
+  (7.9 ms per frame), well inside the 16.6 ms budget at 50k particles, and
+  stay within 2% of each other up to 500k particles (Section 5.8).
 - [[PENDING: whether ST-FLIP allows a larger stable step, and whether that buys a ≥ 3× speedup per simulated second.]]
 
 ### 7.1 Limitations
@@ -462,9 +510,11 @@ default, so they are not counted.
    correcting positions afterwards.
 2. Reduce the slice-density error (C2): it follows the volume loss, so the
    density source term in item 1 is also the main lever here.
-3. VRAM measurement, and 1080p frame time at higher particle counts and at
-   CFL 5–10 (the preview currently steps at a fixed dt).
-4. Particle-count sweep with the current solver; repeated ablation runs.
+3. Move the particle buffer (and the other mapped simulation buffers) from
+   system RAM to device-local memory; P2G dominates above 100k particles and
+   currently reads particles over PCIe.
+4. 1080p frame time at CFL 5–10 (the preview steps at a fixed dt), volume loss
+   at higher particle counts, and repeated ablation runs.
 5. A faster pressure solver (e.g. multigrid-preconditioned CG) to replace
    Jacobi on finer grids.
 
@@ -499,9 +549,13 @@ python tools/density_error_by_phase.py results/2026-12-05_density_ref_rtx4060/de
 # 1080p preview frame time (3 repeats per method, alternating)
 build/Release/cg_particle_preview.exe --benchmark-preview 50000 3600 <csv> 40 <standard|st-flip> surface
 python tools/summarize_preview.py results/2026-12-05_preview_1080p_rtx4060
+# Particle-count sweep and VRAM (3 repeats, 6 at 500k; files preview_1080p_n<count>_r<repeat>_<method>.csv)
+build/Release/cg_particle_preview.exe --benchmark-preview <50000|100000|250000|500000> 1800 <csv> 40 <standard|st-flip> surface
+python tools/summarize_particle_sweep.py results/2026-12-05_particle_sweep_rtx4060
 ```
 
 Detailed write-ups: `docs/st_flip_jacobi_experiment_summary.md`,
 `docs/st_flip_volume_experiment_summary.md`, `docs/st_flip_cfl_sweep_summary.md`,
-`docs/st_flip_density_and_1080p_summary.md`, `docs/st_flip_experimental_log.md`,
+`docs/st_flip_density_and_1080p_summary.md`, `docs/st_flip_particle_sweep_summary.md`,
+`docs/st_flip_experimental_log.md`,
 `docs/implementation_status.md`, `docs/pressure_solver.md`.
