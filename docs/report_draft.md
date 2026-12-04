@@ -2,7 +2,7 @@
 
 **Course:** 2110479 Computer Graphics, final project report (DRAFT)
 **Team:** [[TEAM: names, student IDs and roles]] — Napas Ruttanapunyagorn (Pressure Solver & Evaluation lead), [[TEAMMATE 2]], [[TEAMMATE 3]]
-**Draft date:** 2026-12-04 · **Code:** branch `feat/pipeline`, commit `999b8cc` (unless a section says otherwise)
+**Draft date:** 2026-12-05 · **Code:** branch `feat/pipeline`, commit `999b8cc` (unless a section says otherwise)
 
 > **Draft status.** Every number in this draft comes from a measured run in
 > `results/` or from the existing docs in `docs/`. Anything not measured yet is
@@ -30,7 +30,10 @@ above CFL 5 Standard FLIP loses far more volume (72% vs 32% at CFL 10), so
 ST-FLIP's advantage at large time steps is in volume preservation. Because
 Standard FLIP is also stable at CFL 10, the speedup per simulated second is
 only about 1.2×, short of the 3× target.
-[[PENDING: one sentence on density error once the reference runs are analysed.]]
+Against a CFL 0.25 Standard FLIP reference, neither method meets the 5%
+slice-density target at any tested CFL (6.5% for both at CFL 1), but ST-FLIP
+stays closer at large steps (29.7% vs 44.9% at CFL 10). In the 1080p preview
+both methods run at 7.9 ms per frame (P95 8.8 ms), which meets 60 FPS.
 
 ---
 
@@ -291,7 +294,8 @@ with CFL (39 → 65 ms) because P2G slows from 6.7 to 33.8 ms: P2G is a gather
 whose cost grows with particles per cell, and the compressed water packs
 about four times as many particles into each cell. ST-FLIP's P2G only reaches
 17.8 ms. Absolute step times are inflated by low GPU clocks in benchmark mode
-(see `docs/st_flip_cfl_sweep_summary.md` Section 5); ratios are comparable.
+(see `docs/st_flip_cfl_sweep_summary.md` Section 5, and 5.6 below:
+about 4.5–7× slower than the 1080p preview); ratios are comparable.
 
 [[FIGURE: rate-stability curves, `results/2026-12-04_cfl_sweep_rtx4060/derived/cfl_dt_vs_volume.svg` and `cfl_dt_vs_frame_time.svg`]]
 
@@ -319,33 +323,63 @@ much water.
 
 ### 5.5 Slice-density error vs. a low-CFL reference
 
-[[PENDING: reference runs not started. Planned after the sweep:
-`python tools/run_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2`
-(density correction setting must match the sweep: ON), then
-`python tools/compare_density_to_reference.py --reference <r1> --reference <r2> results/2026-12-04_cfl_sweep_rtx4060`.
-Report mean / P95 error per method and CFL, with the reference-vs-reference noise floor. Target ≤ 5%.]]
+Reference: Standard FLIP at target CFL 0.25, otherwise identical to the sweep
+(50k, 40³, Jacobi 40, density correction ON), 1,800 steps = 3.35 simulated
+seconds, 2 repeats, 0 validation errors, 2.8% / 2.2% final volume loss.
+Candidates: all 20 CFL-sweep runs. Metric: total-variation distance between
+the normalized 16-slice vertical particle profiles, reference interpolated to
+each candidate's simulation time, over 0–3 s. Data:
+`results/2026-12-05_density_ref_rtx4060/` (commit `4c62f93`, same build as the
+sweep). Write-up: `docs/st_flip_density_and_1080p_summary.md`.
 
-Historical context only: on the previous solver (24³, 100 steps) ST-FLIP's
-16-slice profile differed from Standard FLIP's (both at CFL 5) by 2.17% mean,
-5.57% P95. That compares the two methods with each other, not with a
-converged reference, so it does not test C2.
+| Target CFL | Standard: mean / P95 | ST-FLIP: mean / P95 |
+| --: | --: | --: |
+| 1 | 6.5% / 12.0% | 6.5% / 11.1% |
+| 2 | 13.5% / 21.6% | 12.5% / 20.7% |
+| 5 | 27.2% / 35.6% | 23.6% / 30.8% |
+| 8 | 33.9% / 46.3% | 27.7% / 36.9% |
+| 10 | 44.9% / 64.1% | 29.7% / 40.5% |
+
+Noise floor (reference repeat 2 vs 1): 0.9% mean, 2.1% P95.
+
+- **C2 fails for both methods at every CFL**, including CFL 1 (6.5%).
+- **ST-FLIP is closer to the reference from CFL 2 up**, and the gap widens
+  with CFL (3.6 points at CFL 5, 15.2 at CFL 10). This is the same split as
+  the volume loss in 5.3: the error grows over time as the water layer
+  compresses, and at CFL 10 Standard FLIP reaches 61% in the 2–3 s window
+  while ST-FLIP stays near 30%.
+
+The earlier 2.17% figure (previous solver, ST-FLIP vs Standard at CFL 5)
+compared the two methods with each other, not with a converged reference, and
+is superseded.
 
 ### 5.6 Frame time at 1080p
 
-[[PENDING: measure both methods with `--benchmark-preview` on a verified 1920×1080 swapchain,
-current solver (40³, RK3, extrapolation, density correction on), 50k particles, ≥ 3 repeats.
-Report mean and P95 GPU frame time and host FPS.]]
+`--benchmark-preview` at a verified 1920×1080 swapchain: one simulation step
+per frame at a fixed dt of 1/60 s plus surface reconstruction and drawing,
+50k particles, 40³, Jacobi 40, density correction ON, 3 repeats × 3,600
+frames per method (after 120 warm-up frames), GPU held at 2.49–2.5 GHz (P0).
+Data: `results/2026-12-05_preview_1080p_rtx4060/`.
 
-What exists now:
+| Method | Mean GPU frame | P95 | Max | Host loop |
+| :-- | --: | --: | --: | --: |
+| Standard FLIP | 7.89 ms | 8.76 ms | 11.3 ms | 114 FPS |
+| ST-FLIP | 7.90 ms | 8.83 ms | 11.1 ms | 114 FPS |
 
-- **Historical (old solver, 24³, forward-Euler advection, no correction):**
-  50k Standard FLIP at a verified 1920×1080 measured 7.08 ms mean GPU frame
-  (P95 7.57 ms). This met 16.6 ms but no longer reflects the current solver.
-- **Current solver, simulation only (benchmark mode):** the mean GPU *step*
-  is 35.8 ms without and 44.4–47.8 ms with the density correction (Section
-  5.2), already above 16.6 ms before rendering. Unless the 1080p run shows
-  otherwise, C1 is expected to fail on the 40³ configuration; [[DISCUSS: report
-  the 24³ configuration as the real-time setting, or reduce pressure/correction iterations?]]
+- **C1 passes for both methods** with about 2× headroom. Simulation passes
+  take 7.7 ms of the frame and rendering 0.17 ms; the two methods cost the
+  same.
+- **Benchmark-mode step times are about 4.5–7× too high in absolute terms.**
+  Benchmark mode reads particles back and computes the volume metric on the
+  CPU after every step (~250 ms), so the GPU idles and runs each step from a
+  low-power state. Every pass slows by a similar factor (Jacobi 7.0 vs 1.0 ms,
+  density correction 5.2 vs 0.77 ms), so ratios within benchmark mode, such
+  as the 1.21× speedup in 5.4, still hold, but the milliseconds in 5.1–5.4
+  are not real-time costs.
+- Limits: the preview uses a fixed dt, not CFL 5–10. Standard FLIP's step
+  grows 1.64× from CFL 1 to CFL 10 in benchmark mode; applied to 7.9 ms that
+  is roughly 13 ms, still under budget (estimate). Only 50k particles were
+  measured.
 
 ### 5.7 VRAM
 
@@ -368,6 +402,9 @@ Every preview mode (surface, particles, method switch) ran with 0 validation
 errors and 0 warnings in smoke tests on the RTX 4060. All 20 CFL-sweep runs
 report `validation_errors=0, validation_warnings=0` (one loader
 `general_message` each, the OBS hook duplicate-layer notice).
+The two CFL 0.25 reference runs also report 0 errors and 0 warnings. The
+1080p preview runs had validation off, as `--benchmark-preview` does by
+default, so they are not counted.
 
 ---
 
@@ -375,12 +412,12 @@ report `validation_errors=0, validation_warnings=0` (one loader
 
 | # | Criterion | Target | Standard FLIP | ST-FLIP | Status |
 | :-: | :-- | :-- | :-- | :-- | :-: |
-| C1 | Frame time @1080p | ≤ 16.6 ms | 7.08 ms (old solver, 24³); [[PENDING current]] | [[PENDING]] | **Pending** (likely fail at 40³: sim step alone 36–48 ms) |
-| C2 | Slice-density error vs. low-CFL ref | ≤ 5% | [[PENDING]] | [[PENDING]] | **Pending** |
+| C1 | Frame time @1080p | ≤ 16.6 ms | 7.89 ms mean, 8.76 ms P95 (50k, 40³) | 7.90 ms mean, 8.83 ms P95 | **Pass** (50k only; fixed dt 1/60) |
+| C2 | Slice-density error vs. low-CFL ref | ≤ 5% | 6.5% (CFL 1) … 27.2% (CFL 5) … 44.9% (CFL 10) | 6.5% (CFL 1) … 23.6% (CFL 5) … 29.7% (CFL 10) | **Fail** (ST-FLIP closer at CFL ≥ 2) |
 | C3 | Max stable CFL | ≥ 5 | 10 | 10 | **Pass** (stretch ≥ 10 met by both) |
 | C4 | Volume loss, CFL 5 | ≤ 5% | 73.3% → 27.5% with correction | 74.7% → 23.6% with correction | **Fail** |
 | C5 | Speedup per simulated second | ≥ 3× | (baseline, CFL 10) | 1.21× (CFL 10) | **Fail** |
-| C6 | Validation errors | 0 | 0 (smoke tests, 10 sweep runs) | 0 (smoke tests, 10 sweep runs) | **Pass** |
+| C6 | Validation errors | 0 | 0 (smoke tests, 10 sweep runs, 2 reference runs) | 0 (smoke tests, 10 sweep runs) | **Pass** |
 | C7 | VRAM | [[CHECK target]] | [[PENDING]] | [[PENDING]] | **Pending** |
 | – | Jacobi ablation | – | div 0.45 → 0.051 (20 → 100 it.) | div 1.01 → 0.042; 19–35% below Standard at ≥ 40 it. | **Done** |
 | – | CFL ablation | – | stable to 10; loss 14% → 72% (CFL 1 → 10) | stable to 10; loss 16% → 32% (CFL 1 → 10) | **Done** |
@@ -401,9 +438,8 @@ report `validation_errors=0, validation_warnings=0` (one loader
   lower divergence did not translate into lower volume loss without the
   correction; with it, ST-FLIP is about 4 points better.
 - **Cost.** ST-FLIP costs 3–5% more GPU time per step at 40–100 Jacobi
-  iterations. On 40³ the pressure solve and the density correction are a large
-  share of the step, which is what pushes the current configuration above the
-  real-time budget.
+  iterations in benchmark mode; in the 1080p preview the two cost the same
+  (7.9 ms per frame), well inside the 16.6 ms budget at 50k particles.
 - [[PENDING: whether ST-FLIP allows a larger stable step, and whether that buys a ≥ 3× speedup per simulated second.]]
 
 ### 7.1 Limitations
@@ -424,10 +460,10 @@ report `validation_errors=0, validation_warnings=0` (one loader
 1. **Density source term in the pressure solve** (next fix for C4): make the
    projected velocity push over-dense regions apart instead of only
    correcting positions afterwards.
-2. Finish the CFL sweep, the low-CFL density reference and the speedup
-   analysis (C2, C3, C5).
-3. 1080p and VRAM measurement on the current solver, and a decision on the
-   real-time configuration (grid size, pressure and correction iterations).
+2. Reduce the slice-density error (C2): it follows the volume loss, so the
+   density source term in item 1 is also the main lever here.
+3. VRAM measurement, and 1080p frame time at higher particle counts and at
+   CFL 5–10 (the preview currently steps at a fixed dt).
 4. Particle-count sweep with the current solver; repeated ablation runs.
 5. A faster pressure solver (e.g. multigrid-preconditioned CG) to replace
    Jacobi on finer grids.
@@ -454,10 +490,18 @@ python tools/run_gpu_pair.py --particles 50000 --steps 600 --target-cfl 5 --grid
 # Volume study (density correction on by default from 859b31d; CG_DENSITY_CORRECTION=0 turns it off)
 python tools/run_gpu_pair.py --experiment volume_cfl5_rtx4060 --tag vol_cfl5 --target-cfl 5 --steps 1800 --grid 40 --jacobi 40 --repeats 3
 python tools/summarize_volume.py results/2026-12-04_volume_cfl5_rtx4060 --sample-every 100
-# CFL sweep (running)
+# CFL sweep
 python tools/run_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag cfl_sweep --target-cfl 1 2 5 8 10 --steps 1800 --grid 40 --jacobi 40 --particles 50000 --repeats 2 --keep-going
+# Density error vs a CFL 0.25 reference
+python tools/run_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2
+python tools/compare_density_to_reference.py --reference results/2026-12-05_density_ref_rtx4060/raw/gpu_ref_r1_standard.csv --reference results/2026-12-05_density_ref_rtx4060/raw/gpu_ref_r2_standard.csv results/2026-12-04_cfl_sweep_rtx4060 --out results/2026-12-05_density_ref_rtx4060/derived
+python tools/density_error_by_phase.py results/2026-12-05_density_ref_rtx4060/derived
+# 1080p preview frame time (3 repeats per method, alternating)
+build/Release/cg_particle_preview.exe --benchmark-preview 50000 3600 <csv> 40 <standard|st-flip> surface
+python tools/summarize_preview.py results/2026-12-05_preview_1080p_rtx4060
 ```
 
 Detailed write-ups: `docs/st_flip_jacobi_experiment_summary.md`,
-`docs/st_flip_volume_experiment_summary.md`, `docs/st_flip_experimental_log.md`,
+`docs/st_flip_volume_experiment_summary.md`, `docs/st_flip_cfl_sweep_summary.md`,
+`docs/st_flip_density_and_1080p_summary.md`, `docs/st_flip_experimental_log.md`,
 `docs/implementation_status.md`, `docs/pressure_solver.md`.

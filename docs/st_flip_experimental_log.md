@@ -2,8 +2,8 @@
 
 **Document type:** Preliminary Experimental Results  
 **Project:** ST-FLIP Fluid Simulation  
-**Status:** Working prototype. Jacobi iteration study (Section 9) and CFL sweep (Section 9.5) run on the RTX 4060 with the current solver. Density-profile error against a low-CFL reference is not measured yet (Section 10).  
-**Last updated:** 2026-12-04  
+**Status:** Working prototype. Jacobi iteration study (Section 9) and CFL sweep (Section 9.5) run on the RTX 4060 with the current solver. Density-profile error against a CFL 0.25 reference (Section 9.6) and 1080p preview frame time (Section 9.7) measured on 2026-12-05.  
+**Last updated:** 2026-12-05  
 
 ---
 
@@ -183,7 +183,7 @@ All five ablation probes are single-run experiments. Their results should be tre
 | 95th percentile | Approximately $5.57\%$ |
 | Maximum | Approximately $7.91\%$ |
 
-Standard FLIP was the reference here, so these numbers measure how far ST-FLIP is from Standard FLIP at the same target CFL of $5$, not how accurate either method is. Both methods ran at CFL $5$, so neither is a converged reference. The proposal's density criterion needs a low-CFL Standard FLIP reference (for example target CFL $0.25$) that both methods are compared against; `tools/compare_density_to_reference.py` does that comparison (Section 10), but the reference runs have not been made yet.
+Standard FLIP was the reference here, so these numbers measure how far ST-FLIP is from Standard FLIP at the same target CFL of $5$, not how accurate either method is. Both methods ran at CFL $5$, so neither is a converged reference. The proposal's density criterion needs a low-CFL Standard FLIP reference (for example target CFL $0.25$) that both methods are compared against; `tools/compare_density_to_reference.py` does that comparison; the result is in Section 9.6 and supersedes the $2.17\%$ above.
 
 ## 7. Current Findings
 
@@ -282,6 +282,35 @@ $50{,}000$ particles, $40^3$ grid, $40$ Jacobi iterations, density correction on
 * All $20$ runs report $0$ validation errors and $0$ warnings.
 * Absolute step times are measured at reduced GPU clocks (the first few dozen steps of each run are about $5\times$ faster across every pass); method ratios are comparable, absolute milliseconds overstate real-time cost.
 
+### 9.6 Slice-Density Error vs. a CFL 0.25 Reference
+
+Reference: Standard FLIP at target CFL $0.25$, $50{,}000$ particles, $40^3$ grid, $40$ Jacobi iterations, density correction on, $1{,}800$ steps ($3.35$ simulated seconds), $2$ repeats (`results/2026-12-05_density_ref_rtx4060/`, commit `4c62f93`, same build as the sweep). Candidates: all $20$ runs of Section 9.5. Metric: total-variation distance between the normalized $16$-slice vertical particle profiles, reference interpolated in time, over $0$–$3\text{ s}$. Full write-up: `docs/st_flip_density_and_1080p_summary.md`.
+
+| Target CFL | Standard: mean / P95 error | ST-FLIP: mean / P95 error |
+| ---: | ---: | ---: |
+| $1$ | $6.5\%$ / $12.0\%$ | $6.5\%$ / $11.1\%$ |
+| $2$ | $13.5\%$ / $21.6\%$ | $12.5\%$ / $20.7\%$ |
+| $5$ | $27.2\%$ / $35.6\%$ | $23.6\%$ / $30.8\%$ |
+| $8$ | $33.9\%$ / $46.3\%$ | $27.7\%$ / $36.9\%$ |
+| $10$ | $44.9\%$ / $64.1\%$ | $29.7\%$ / $40.5\%$ |
+
+* Noise floor (reference repeat $2$ vs $1$): $0.9\%$ mean, $2.1\%$ P95. The reference loses $2.8\%$ / $2.2\%$ volume by the end of its $3.35\text{ s}$ and reports $0$ validation errors.
+* **C2 ($\le 5\%$) fails for both methods at every CFL**; only the first $0.5$–$1\text{ s}$ at CFL $1$ stays under $5\%$.
+* **ST-FLIP is closer to the reference from CFL $2$ up**, by $3.6$ points at CFL $5$ and $15.2$ at CFL $10$. The error grows over time with the compression of the water layer (by-phase table: `derived/density_vs_reference_by_phase.csv`); Standard FLIP at CFL $10$ reaches $61\%$ in the $2$–$3\text{ s}$ window, ST-FLIP about $30\%$.
+
+### 9.7 Frame Time at 1920×1080 (Preview Mode)
+
+`--benchmark-preview`, verified $1920\times1080$ swapchain, one simulation step per frame at fixed $\Delta t = 1/60\text{ s}$ plus surface reconstruction and drawing, $50{,}000$ particles, $40^3$, $40$ Jacobi iterations, density correction on, $3$ repeats $\times$ $3{,}600$ frames per method after $120$ warm-up frames, GPU at $2.49$–$2.5\text{ GHz}$ (P0) throughout (`results/2026-12-05_preview_1080p_rtx4060/`).
+
+| Method | Mean GPU frame | P95 | Max | Host loop |
+| :-- | ---: | ---: | ---: | ---: |
+| Standard FLIP | $7.89\text{ ms}$ | $8.76\text{ ms}$ | $11.3\text{ ms}$ | $114\text{ FPS}$ |
+| ST-FLIP | $7.90\text{ ms}$ | $8.83\text{ ms}$ | $11.1\text{ ms}$ | $114\text{ FPS}$ |
+
+* **C1 ($\le 16.6\text{ ms}$) passes for both methods** at $50$k particles on $40^3$, with about $2\times$ headroom; the two methods cost the same.
+* **Benchmark-mode milliseconds (Sections 9.2–9.5) are about $4.5$–$7\times$ higher than preview.** Benchmark mode spends about $250\text{ ms}$ on the CPU per step (readback and volume metric), so the GPU idles and starts each step from a low-power state; every pass slows by a similar factor (Jacobi $7.0$ vs $1.0\text{ ms}$, density correction $5.2$ vs $0.77\text{ ms}$). Ratios measured within benchmark mode remain comparable.
+* Limits: fixed $\Delta t$ rather than CFL $5$–$10$ (Standard's benchmark step grows $1.64\times$ from CFL $1$ to $10$, which would give roughly $13\text{ ms}$, an estimate); $50$k particles only; preview runs have validation off.
+
 ## 10. Conclusion and Next Steps
 
 The Jacobi iteration study (Section 9, current solver, $24$ runs on the RTX 4060) shows ST-FLIP with lower post-projection divergence RMS than Standard FLIP at $40$, $50$ and $100$ iterations ($19$–$35\%$ lower) and higher divergence at $20$ iterations. The earlier baseline and ablation results (Sections 4–6) used the previous solver and a $24^3$ grid and point the same way, but are not directly comparable.
@@ -292,15 +321,17 @@ Key findings so far:
 * **Computational profile:** Jacobi time scales linearly with iteration count (about $0.15\text{ ms}$ per iteration on $40^3$) and is about $37\%$ of the GPU frame at $100$ iterations. ST-FLIP costs $3$–$5\%$ more GPU frame time than Standard at $40$–$100$ iterations.
 * **Component impact (previous solver, single runs):** the ablation probes indicate that phase-dependent pressure coefficients drive most of the divergence reduction.
 * **Volume (Section 9.4):** both methods fail the $\le 5\%$ target. With the density correction (`859b31d`) the loss is $27.5\%$ (Standard) and $23.6\%$ (ST-FLIP); without it, at CFL $5$ over $1{,}800$ steps the settled water lost $73.2\%$ (Standard) and $74.7\%$ (ST-FLIP) on the particle-density metric, and at least $79.1\%$ / $81.2\%$ by the settled-layer bound. The loss happens at the floor impact and is unchanged by a fully converged pressure solve.
+* **Density error (Section 9.6):** both methods fail $\le 5\%$ against a CFL $0.25$ reference ($6.5\%$ at CFL $1$); ST-FLIP is closer at CFL $\ge 2$ ($29.7\%$ vs $44.9\%$ at CFL $10$).
+* **1080p (Section 9.7):** both methods run at $7.9\text{ ms}$ per frame (P95 $8.8\text{ ms}$) in the preview, so C1 passes at $50$k particles; benchmark-mode milliseconds are $4.5$–$7\times$ inflated by GPU idle between steps.
 
 ### Not yet measured
 
 These proposal criteria have no result yet:
 
-1. **Density-profile error against a low-CFL Standard reference** for both methods (target $\le 5\%$).
-2. Particle-count ablation, VRAM, and ST-FLIP at 1080p (measured in preview mode, where GPU clocks stay up).
+1. Particle-count ablation and VRAM.
+2. 1080p frame time above $50$k particles and at CFL $5$–$10$ (the preview steps at a fixed $\Delta t$).
 
-The CFL sweep, max stable CFL and speedup are now in Section 9.5.
+The CFL sweep, max stable CFL and speedup are in Section 9.5, the density error against a low-CFL reference in Section 9.6 (fails), and 1080p frame time in Section 9.7 (passes at $50$k).
 
 
 ### Planned measurements and analysis tools
@@ -320,4 +351,4 @@ python tools\analyze_speedup.py results\<date>_cfl_sweep_rtx4060
 * Step counts are estimates from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$. The scripts report any run that ends before the window.
 * `--keep-going` records a run that crashes in `manifest.json` (`params.failed_runs`) and continues, so one blow-up at CFL $10$ does not abort the sweep.
 
-**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep, speedup and low-CFL density reference remain to be measured.
+**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM remain.

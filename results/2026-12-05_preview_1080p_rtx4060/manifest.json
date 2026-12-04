@@ -1,0 +1,268 @@
+{
+  "manifest_version": 1,
+  "experiment": "2026-12-05_preview_1080p_rtx4060",
+  "created": "2026-12-05T01:58:33+07:00",
+  "git": {
+    "commit": "4c62f93f497371f5f1f3dc427f0d3c288ac66fb0",
+    "branch": "feat/pipeline",
+    "dirty": false,
+    "dirty_files": []
+  },
+  "devices": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU"
+  ],
+  "command": "powershell -File run_preview.ps1 / run_preview_long.ps1: build\\Release\\cg_particle_preview.exe --benchmark-preview 50000 <600|3600> <csv> 40 <standard|st-flip> surface, 3 repeats, alternating order (standard,st-flip / st-flip,standard / standard,st-flip)",
+  "params": {
+    "particles": "50000",
+    "grid": "40",
+    "jacobi_iterations": "40",
+    "frames": "600,3600",
+    "warmup_frames": "120",
+    "fixed_dt": "1/60",
+    "repeats": "3",
+    "density_correction": "on",
+    "render_mode": "surface",
+    "resolution": "1920x1080"
+  },
+  "notes": [
+    "Same Release build as the CFL sweep (exe built 2026-12-04 20:13 from 859b31d; no src/shader change through 4c62f93).",
+    "gpu_clocks*.csv: nvidia-smi every 500 ms during the runs; the 3600-frame runs stayed at 2490-2505 MHz P0, max 65 C.",
+    "derived/ written by: python tools/summarize_preview.py results/2026-12-05_preview_1080p_rtx4060. The 3600-frame runs are the reported result; the 600-frame runs are a shorter first pass (one Standard run held 12.2 ms at a lower clock state)."
+  ],
+  "raw": [
+    {
+      "file": "raw/gpu_clocks.csv",
+      "bytes": 4419,
+      "sha256": "028dc8f9fa83936164e6b98aa54f248e28ef17f462d0235636a2d950c1766c3e",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "raw/gpu_clocks_3600f.csv",
+      "bytes": 23473,
+      "sha256": "8d4fc65ba6362f1440a977eafaa3851bdd1593969ca3b89aed4062ed60e8bb3c",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r1_st-flip.csv",
+      "bytes": 902509,
+      "sha256": "9533bca102dbd09c391f7aeaf4de903cc8d01559c96c81e898983652af05e4c2",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r1_standard.csv",
+      "bytes": 902847,
+      "sha256": "daa769dfd53e4d7ec1d351f924e52dd2d7bad1d9b59f62123020de54bbd184cc",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r2_st-flip.csv",
+      "bytes": 902115,
+      "sha256": "8acf7603ad9eea4403cc4c1e77a0e93508dc165f1cff7adb6985bf05b6738e27",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r2_standard.csv",
+      "bytes": 902570,
+      "sha256": "c4c1c0ca2c2b81727d169106e3c436a0197d1fc3ccdde1c0e7b24019aaed0d9c",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r3_st-flip.csv",
+      "bytes": 903539,
+      "sha256": "1a7a7f7c1e3199e603d4d64ebd0e40c9c546a2452546cb2fa8349753065d5b97",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_3600f_r3_standard.csv",
+      "bytes": 901497,
+      "sha256": "4d2cdc7ef77333608a42c787bae4b6a0534fd4689133a3f6e5144e518425aee7",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=3600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r1_st-flip.csv",
+      "bytes": 150526,
+      "sha256": "071f3c1c8d6a26b37b3387e44fa3cb4e128fcfd225fbb3050a679aaf01d85c2d",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r1_standard.csv",
+      "bytes": 152125,
+      "sha256": "6c941d10fb87fecd244a192f3547654ad39b9126a6780aa46349361a4bb8089f",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r2_st-flip.csv",
+      "bytes": 150616,
+      "sha256": "839796280f098251c3044b42ea3aa0fbd7c62fef2d0aee2244470f042ce70840",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r2_standard.csv",
+      "bytes": 151883,
+      "sha256": "fa89bfc33781df2d43210b1e80a34a18dfa4691f65961050beb2e43b6c316761",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r3_st-flip.csv",
+      "bytes": 145922,
+      "sha256": "c28143b3655904121f417ac4ae3d6f9fd2cf079982f905f31a7e6b6e940e8225",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_r3_standard.csv",
+      "bytes": 150729,
+      "sha256": "d62ad14f25b4010a33f75206e02ea60c1fd97d639aefef903917531a8bfb148d",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=600,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none"
+      ]
+    }
+  ],
+  "derived": [
+    {
+      "file": "derived/preview_runs.csv",
+      "bytes": 4379,
+      "sha256": "8e44df6e43027d727e4c853e9897770336f72357ed1cad8ae4b9e1aab6d2c9a6",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/preview_summary.csv",
+      "bytes": 1696,
+      "sha256": "3b565ed3aeee22cbb946bf96f9de81cfc9736a9967477045a69e077534418f54",
+      "fields": {},
+      "header": []
+    }
+  ]
+}

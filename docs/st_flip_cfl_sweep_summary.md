@@ -138,6 +138,11 @@ in the Jacobi and volume studies) likely overstate the real-time cost. For the
 1080p frame-time criterion (C1), measure in preview mode, where the GPU is
 kept busy, or compute the volume metric only every N steps.
 
+**Confirmed 2026-12-05:** in the 1080p preview the same configuration runs at
+7.9 ms per frame for both methods with the GPU held at 2.5 GHz (P0), and the
+pressure solve takes 1.0 ms, matching these first fast steps. See
+`docs/st_flip_density_and_1080p_summary.md` Section 2.
+
 ## 6. Summary against the proposal
 
 | Criterion | Target | Standard FLIP | ST-FLIP | Status |
