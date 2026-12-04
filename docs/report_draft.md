@@ -1,0 +1,431 @@
+# Real-Time Spatiotemporal FLIP (ST-FLIP) vs. Standard FLIP on the GPU (Vulkan 1.3)
+
+**Course:** 2110479 Computer Graphics, final project report (DRAFT)
+**Team:** [[TEAM: names, student IDs and roles]] — Napas Ruttanapunyagorn (Pressure Solver & Evaluation lead), [[TEAMMATE 2]], [[TEAMMATE 3]]
+**Draft date:** 2026-12-04 · **Code:** branch `feat/pipeline`, commit `999b8cc` (unless a section says otherwise)
+
+> **Draft status.** Every number in this draft comes from a measured run in
+> `results/` or from the existing docs in `docs/`. Anything not measured yet is
+> marked `[[PENDING: ...]]`. Search for `[[` to find every placeholder.
+> Proposal wording (goals, criteria) is paraphrased from the project notes;
+> [[CHECK: compare against the submitted proposal text and fix any wording or target values]].
+
+---
+
+## Abstract
+
+We implement a 3D FLIP fluid solver entirely on the GPU with Vulkan 1.3
+compute shaders, and a spatiotemporal variant (ST-FLIP) inspired by the
+HM 2026 paper, which adds temporal jitter, one-sided temporal P2G weights,
+normalized poly6 transfer weights and phase-dependent pressure coefficients.
+Both methods run the same 3D dam-break scene with a cube and a cone obstacle
+and are evaluated with a repeatable benchmark harness on an RTX 4060 Laptop
+GPU. In a 24-run Jacobi study, ST-FLIP reaches 19–35% lower post-projection
+divergence than Standard FLIP at 40–100 iterations, but twice the divergence
+at 20 iterations. Both methods lose most of their volume at a target CFL of 5
+(73–75%); a position-only density correction reduces that to 27.5% (Standard)
+and 23.6% (ST-FLIP), which still misses the 5% target.
+[[PENDING: one or two sentences on max stable CFL, speedup and density error once the CFL sweep and reference runs are analysed.]]
+
+---
+
+## 1. Introduction and goals
+
+FLIP solvers are limited by the time step: large CFL numbers make standard
+FLIP lose volume and become unstable. ST-FLIP treats particle-to-grid transfer
+in space *and* time, so that a simulation can take larger steps while keeping
+density and volume close to a small-step reference. The goal of the project is
+to test whether this holds in a real-time GPU implementation.
+
+Proposal goals:
+
+1. A complete GPU FLIP pipeline (P2G, pressure projection, G2P, advection,
+   surface rendering) in Vulkan 1.3, with no per-frame CPU readback.
+2. An ST-FLIP branch of the same pipeline, switchable at run time.
+3. A 3D dam-break scene with obstacles (cube and cone), 50k–500k particles.
+4. A quantitative comparison of both methods against the success criteria
+   below, with ablations over particle count, Jacobi iterations and CFL.
+
+### 1.1 Success criteria
+
+| # | Criterion | Target |
+| :-: | :--- | :--- |
+| C1 | Frame time at 1920×1080 | ≤ 16.6 ms (60 FPS) |
+| C2 | Vertical slice-density error vs. a low-CFL reference | ≤ 5% |
+| C3 | Max stable CFL | ≥ 5 |
+| C4 | Volume loss $E_v = \lvert V_t - V_0\rvert / V_0$ in a closed container | ≤ 5% (stretch ≤ 2%) |
+| C5 | Speedup (wall time per simulated second, ST-FLIP vs. Standard FLIP at its max stable CFL) | ≥ 3× |
+| C6 | Vulkan validation errors | 0 |
+| C7 | VRAM usage | [[CHECK: target from the proposal, if any]] |
+
+---
+
+## 2. System overview: the GPU pipeline
+
+All simulation and rendering runs in Vulkan 1.3 compute and graphics passes
+(`shaders/compute`, `shaders/render`). One simulation step dispatches:
+
+1. **Grid clear** – also builds the static wall/obstacle mask once per cell.
+2. **Particle binning** – each particle is inserted into a per-cell linked list
+   with integer atomics.
+3. **P2G gather** – one invocation per grid cell walks the neighbouring bins
+   once and accumulates all three MAC face velocities. This replaced a
+   floating-point-atomic scatter; at 500k particles on a 32³ grid it cut the
+   GPU frame by about 3.7×.
+4. **Grid normalization**, then **density correction** (Section 4.3, on by
+   default since `859b31d`).
+5. **Divergence** of the staggered MAC velocity on fluid cells.
+6. **Pressure clear** and **Jacobi pressure iterations** (ping-pong buffers,
+   default 40), air as Dirichlet $p = 0$, solids as Neumann.
+7. **Velocity projection**, then **two layers of velocity extrapolation** into
+   the air so G2P and advection near the surface read valid velocities.
+8. **G2P** with a 98% FLIP / 2% PIC blend.
+9. **Advection** through the projected grid velocity with RK3 (Ralston),
+   sub-stepped so every sub-step has local CFL ≤ 1 (at most 128 sub-steps).
+
+The time step comes from a target CFL and the current maximum particle speed,
+capped at 0.1 s. Grid sizes of 24³, 32³ and 40³ are supported; all current
+experiments use 40³ with 50,000 particles (about 6.6 particles per initial
+fluid cell).
+
+**Rendering.** Particles are splatted into a 40³ density field, blurred with a
+3-tap binomial filter, and meshed with a GPU marching-cubes pass that writes an
+indirect draw. The mesh uses density-gradient normals and opaque lighting;
+vertices near walls are blended toward the collider for visual contact. A
+particle-point render mode skips the surface passes. There is no per-frame
+particle readback or CPU mesh upload. ST-FLIP particles are re-synchronized to
+the shared frame time before drawing (render only).
+
+**Scene.** Unit-cube container, dam block $[0.12,0.42]\times[0.12,0.68]\times[0.12,0.88]$,
+cube obstacle $[0.72,0.88]\times[0,0.16]\times[0.12,0.28]$, upright cone at
+$(x,z)=(0.20,0.80)$, radius 0.12, height 0.32.
+
+### 2.1 Interactive control panel (Dear ImGui)
+
+The preview draws a Dear ImGui panel inside the frame's dynamic-rendering
+scope. It offers a method toggle (Standard / ST-FLIP / ST ablations) that
+restarts the scene in place without recreating Vulkan objects, a scene choice
+(dam break or random cube), a live target-CFL slider, a density-correction
+checkbox, and a status block with FPS, step, simulated time, dt, max speed,
+measured CFL and running validation counts.
+[[FIGURE: screenshot of the preview with the ImGui panel, Standard vs ST-FLIP side by side]]
+
+### 2.2 Validation counter
+
+A `VK_EXT_debug_utils` messenger counts validation-layer messages. Each
+benchmark CSV records `validation_errors` and `validation_warnings` per row and
+a closing totals line, and writes every message to `<csv>.validation.log`.
+Loader messages (for example a duplicate third-party layer manifest) count as
+`general_messages`, not warnings, and a missing validation layer reads `NA`
+rather than 0, so a missing layer cannot pass as a clean run.
+
+---
+
+## 3. ST-FLIP implementation
+
+The ST branch shares every pass with Standard FLIP and changes:
+
+- **Temporal residual carryover** – each particle stores a time residual in
+  the particle buffer and carries it between steps.
+- **Deterministic temporal jitter** – per-particle jitter of the sample time,
+  with strength adapted to the local CFL.
+- **One-sided temporal P2G weights** (poly6 in time) and **normalized poly6
+  spatial weights** in P2G and G2P (Standard uses component-wise trilinear).
+- **Phase field** from normalized P2G mass:
+  $\phi = \min(\sqrt{\max(m_\text{grid} / \max(0.5\,m_\text{ref}, \epsilon), 0)}, 1)$.
+- **Phase-dependent pressure coefficients** on each face,
+  $c_f = 1 / \max(\tfrac{\phi_i+\phi_j}{2}, 0.5) \in [1, 2]$, used consistently
+  in the Jacobi solve and the projection. The particle-occupancy mask still
+  decides fluid vs. air.
+
+Three ablations are selectable: temporal only, ST without phase, and
+linear-space phase. This is a paper-inspired prototype, not a validated
+reproduction of the paper.
+
+---
+
+## 4. Evaluation method
+
+### 4.1 Hardware and harness
+
+All reported results use an **NVIDIA GeForce RTX 4060 Laptop GPU**
+(i7-13620H, 16 GB RAM). The laptop also has Intel UHD graphics, which Vulkan
+lists first; the app prefers the discrete GPU and `tools/run_gpu_pair.py`
+aborts a sweep if any CSV's `# device=` line is not NVIDIA. Runs alternate
+Standard and ST-FLIP per repeat. Each experiment folder
+`results/<date>_<name>/` holds `raw/` CSVs, `derived/` summaries and a
+`manifest.json` with the commit, a dirty-tree flag, the command and SHA-256 of
+every CSV.
+
+Timing is GPU timestamps per pass and per group (P2G, grid ops, pressure,
+projection, G2P, advection, density correction).
+
+### 4.2 Volume metric
+
+FLIP particles carry mass, not volume, so volume is lost when particles pack
+denser than rest. The primary metric (`fluid_volume`, `src/fluid_volume.h`)
+splats particles onto an 80³ grid with a poly6 kernel ($R = 0.04$), divides by
+the rest density each sample would see (accounting for walls and obstacles),
+and counts samples above half rest density. A settled-layer bound
+(`column_volume`) gives a lower bound on the loss. On synthetic layers with
+known loss the metric is within about 1 point near 5% loss and under-reports
+large losses (67% read for a true 80% loss), so large values are conservative.
+The older occupied-cell proxy read 15% low before the first step and is not
+used for conclusions.
+
+### 4.3 Density correction (added during evaluation)
+
+After P2G, each fluid cell's over-density $s = \max(\rho/\rho_0 - 1, 0)$
+(smoothed 1-2-1) drives a Poisson solve $-\nabla^2 q = s$ (20 Jacobi
+iterations, $q = 0$ in air), and particles move by $-\nabla q$, capped at one
+cell per step. Velocities are unchanged. Both methods use it; it is on by
+default and can be turned off with `CG_DENSITY_CORRECTION=0` or the ImGui
+checkbox.
+
+---
+
+## 5. Results
+
+### 5.1 Jacobi iteration study
+
+50,000 particles, 40³, target CFL 5, 600 steps, 3 repeats per configuration
+(24 runs), no density correction. Data: `results/2026-12-04_jacobi_rtx4060/`.
+
+| Jacobi | Method | Post-proj. divergence RMS | Jacobi GPU (ms) | GPU step (ms) |
+| :-: | :-- | --: | --: | --: |
+| 20 | Standard | 0.4499 | 2.83 | 35.26 |
+| 20 | ST-FLIP | 1.0052 (+123%) | 3.04 | 32.54 |
+| 40 | Standard | 0.4592 | 6.04 | 33.99 |
+| 40 | ST-FLIP | 0.3480 (−24%) | 6.22 | 35.44 |
+| 50 | Standard | 0.3144 | 7.66 | 35.71 |
+| 50 | ST-FLIP | 0.2041 (−35%) | 7.81 | 36.92 |
+| 100 | Standard | 0.05135 | 15.16 | 41.24 |
+| 100 | ST-FLIP | 0.04157 (−19%) | 15.61 | 43.17 |
+
+- Jacobi time is linear in the iteration count (about 0.15 ms per iteration
+  on 40³) and reaches about 37% of the step at 100 iterations.
+- ST-FLIP needs at least 40 iterations to beat Standard; 50 is the best
+  trade-off, 100 gives the lowest divergence.
+- Repeats agree within about 1.5%. Equal target CFL did not give equal
+  realized CFL (e.g. 2.3 vs. 3.2 mean at 20 iterations), so these are not
+  comparisons on identical particle states.
+
+[[FIGURE: divergence vs Jacobi iterations, both methods; Jacobi ms vs iterations]]
+
+### 5.2 Volume loss at CFL 5, before and after density correction
+
+50,000 particles, 40³, target CFL 5, 1,800 steps (≈ 120 simulated seconds),
+Jacobi 40, 3 repeats per method.
+Data: `results/2026-12-04_volume_cfl5_rtx4060/` (commit `8d6b889`) and
+`results/2026-12-04_volume_cfl5_density_corr_rtx4060/` (commit `859b31d`).
+
+| Metric (mean of 3) | Standard, no corr. | Standard, corr. | ST-FLIP, no corr. | ST-FLIP, corr. |
+| :-- | --: | --: | --: | --: |
+| Volume loss, last 10% of steps | 73.3% | 27.5% | 74.7% | 23.6% |
+| Settled-layer lower bound | ≥ 79.1% | ≥ 30.2% | ≥ 81.1% | ≥ 26.6% |
+| Final density ratio $\rho/\rho_0$ | 3.56 | 1.44 | 3.68 | 1.32 |
+| Mean GPU step time | 35.8 ms | 47.8 ms | 35.8 ms | 44.4 ms |
+| Density-correction pass | – | 4.75 ms | – | 4.83 ms |
+| Post-proj. divergence RMS | 0.045 | 2.35 | 0.040 | 2.64 |
+
+**Cause.** Almost all of the loss happens in the six steps after the dam hits
+the floor (0.17–0.35 s): the water packs to about three times rest density
+into a layer about 0.03 deep instead of 0.15, and never recovers. Scratch runs
+show it is not a pressure-convergence problem (1,000 Jacobi iterations,
+divergence $2.5\times10^{-5}$, same loss) and not a CFL problem alone (CFL 1
+reaches the same ~72%, just more slowly). The grid velocity is divergence-free
+per cell, but "fluid" means "any cell with a particle", so particles can keep
+packing into fewer cells without the solver seeing any divergence.
+
+**Effect of the correction.** It removes about two-thirds of the loss, and
+ST-FLIP moves from 1.5 points worse to about 4 points better than Standard.
+It costs about 4.8 ms per step plus extra cost from the thicker, moving pool,
+and the 40-iteration pressure solve converges much less on that pool, so
+divergence is only comparable between runs with the same correction setting.
+
+**Verdict for C4: not met** (target ≤ 5%). The per-step cap is the main
+limit: half a cell gives ≈ 55%, one cell ≈ 25%; more iterations or gain
+changed the loss by under 2 points. Lower CFL helps (≈ 15.5% at CFL 1,
+≈ 21% at CFL 2, 300-step scratch runs). **Next fix:** add the over-density as
+a source term in the pressure solve so the velocity field itself stops
+compressing the fluid, rather than only moving particles back afterwards.
+
+[[FIGURE: volume loss vs simulated time, 4 curves, from derived/volume_timeseries.csv]]
+
+### 5.3 CFL sweep and max stable CFL
+
+[[PENDING: CFL sweep running on the RTX 4060, expected to finish around 1:40 AM (2026-12-05).
+Setup: results/2026-12-04_cfl_sweep_rtx4060/, commit 999b8cc (clean tree, density correction ON),
+target CFL 1, 2, 5, 8, 10; 1,800 steps; 40³; Jacobi 40; 50,000 particles; 2 repeats per method; --keep-going.
+Run `python tools/analyze_cfl_sweep.py results/2026-12-04_cfl_sweep_rtx4060` and fill:]]
+
+| Target CFL | Method | Stable? | Realized mean / P95 CFL | Volume loss (first 3 s) | GPU step (ms) |
+| --: | :-- | :-: | --: | --: | --: |
+| 1 | Standard | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| 1 | ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| 2 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| 5 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| 8 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+| 10 | Standard / ST-FLIP | [[PENDING]] | [[PENDING]] | [[PENDING]] | [[PENDING]] |
+
+Max stable CFL: Standard [[PENDING]], ST-FLIP [[PENDING]].
+Highest CFL with volume loss ≤ 5%: [[PENDING]].
+"Stable" means the run wrote every step with finite values, max particle speed
+< 10 m/s, no particle left the grid, and ≤ 0.5% of particles inside obstacles;
+max stable CFL is the highest target at which every repeat, and every lower
+target, is stable.
+
+[[FIGURE: dt vs volume loss and dt vs frame time (rate-stability curves)]]
+
+### 5.4 Speedup per simulated second
+
+[[PENDING: run `python tools/analyze_speedup.py results/2026-12-04_cfl_sweep_rtx4060` after the sweep.
+Report ms of GPU time per simulated second over the first 3 s (dam-break phase), ST-FLIP at its highest
+stable CFL vs Standard FLIP at its max stable CFL. Target ≥ 3×.]]
+
+### 5.5 Slice-density error vs. a low-CFL reference
+
+[[PENDING: reference runs not started. Planned after the sweep:
+`python tools/run_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2`
+(density correction setting must match the sweep: ON), then
+`python tools/compare_density_to_reference.py --reference <r1> --reference <r2> results/2026-12-04_cfl_sweep_rtx4060`.
+Report mean / P95 error per method and CFL, with the reference-vs-reference noise floor. Target ≤ 5%.]]
+
+Historical context only: on the previous solver (24³, 100 steps) ST-FLIP's
+16-slice profile differed from Standard FLIP's (both at CFL 5) by 2.17% mean,
+5.57% P95. That compares the two methods with each other, not with a
+converged reference, so it does not test C2.
+
+### 5.6 Frame time at 1080p
+
+[[PENDING: measure both methods with `--benchmark-preview` on a verified 1920×1080 swapchain,
+current solver (40³, RK3, extrapolation, density correction on), 50k particles, ≥ 3 repeats.
+Report mean and P95 GPU frame time and host FPS.]]
+
+What exists now:
+
+- **Historical (old solver, 24³, forward-Euler advection, no correction):**
+  50k Standard FLIP at a verified 1920×1080 measured 7.08 ms mean GPU frame
+  (P95 7.57 ms). This met 16.6 ms but no longer reflects the current solver.
+- **Current solver, simulation only (benchmark mode):** the mean GPU *step*
+  is 35.8 ms without and 44.4–47.8 ms with the density correction (Section
+  5.2), already above 16.6 ms before rendering. Unless the 1080p run shows
+  otherwise, C1 is expected to fail on the 40³ configuration; [[DISCUSS: report
+  the 24³ configuration as the real-time setting, or reduce pressure/correction iterations?]]
+
+### 5.7 VRAM
+
+[[PENDING: VRAM usage for both methods at 50k and 500k particles (e.g. sum of buffer/image allocations
+logged by the app, or VK_EXT_memory_budget heap usage).]]
+
+### 5.8 Particle-count sweep
+
+[[PENDING: current-solver sweep, e.g. 50k / 100k / 250k / 500k on 40³, both methods, GPU step and per-pass
+breakdown, plus volume loss.]]
+
+Historical (previous solver, preview mode, fused gather): 500k particles on
+32³ at 1920×1080 measured 49.7 ms mean GPU frame (19.8 FPS), with 19.2 ms
+gather and 7.1 ms binning. P2G gather is the largest pass at high particle
+counts.
+
+### 5.9 Vulkan validation
+
+Every preview mode (surface, particles, method switch) ran with 0 validation
+errors and 0 warnings in smoke tests on the RTX 4060. In the CFL sweep, the
+five runs finished so far (repeat 1: CFL 1 and 2 for both methods, CFL 5
+Standard) report
+`validation_errors=0, validation_warnings=0` (one loader `general_message`
+each). [[PENDING: final count over all sweep runs.]]
+
+---
+
+## 6. Results summary
+
+| # | Criterion | Target | Standard FLIP | ST-FLIP | Status |
+| :-: | :-- | :-- | :-- | :-- | :-: |
+| C1 | Frame time @1080p | ≤ 16.6 ms | 7.08 ms (old solver, 24³); [[PENDING current]] | [[PENDING]] | **Pending** (likely fail at 40³: sim step alone 36–48 ms) |
+| C2 | Slice-density error vs. low-CFL ref | ≤ 5% | [[PENDING]] | [[PENDING]] | **Pending** |
+| C3 | Max stable CFL | ≥ 5 | [[PENDING]] | [[PENDING]] | **Pending** (sweep running) |
+| C4 | Volume loss, CFL 5 | ≤ 5% | 73.3% → 27.5% with correction | 74.7% → 23.6% with correction | **Fail** |
+| C5 | Speedup per simulated second | ≥ 3× | (baseline) | [[PENDING]] | **Pending** |
+| C6 | Validation errors | 0 | 0 (smoke tests, 3 sweep runs so far) | 0 (smoke tests, 2 sweep runs so far) | **Pass so far**, [[PENDING full sweep]] |
+| C7 | VRAM | [[CHECK target]] | [[PENDING]] | [[PENDING]] | **Pending** |
+| – | Jacobi ablation | – | div 0.45 → 0.051 (20 → 100 it.) | div 1.01 → 0.042; 19–35% below Standard at ≥ 40 it. | **Done** |
+| – | CFL ablation | – | [[PENDING]] | [[PENDING]] | **Pending** |
+| – | Particle-count ablation | – | [[PENDING]] | [[PENDING]] | **Pending** |
+
+---
+
+## 7. Discussion
+
+- **Divergence.** ST-FLIP's phase-dependent coefficients give a real,
+  repeatable divergence reduction once the pressure solve has enough
+  iterations (≥ 40). Single-run ablations on the previous solver suggest the
+  phase term drives most of it (ST without phase 0.536 vs. full regularized
+  0.156); these need repeats.
+- **Divergence is not volume.** The volume study shows that a divergence-free
+  grid velocity does not stop volume loss in FLIP: the loss is set by how
+  densely particles pack, not by how well the pressure converges. ST-FLIP's
+  lower divergence did not translate into lower volume loss without the
+  correction; with it, ST-FLIP is about 4 points better.
+- **Cost.** ST-FLIP costs 3–5% more GPU time per step at 40–100 Jacobi
+  iterations. On 40³ the pressure solve and the density correction are a large
+  share of the step, which is what pushes the current configuration above the
+  real-time budget.
+- [[PENDING: whether ST-FLIP allows a larger stable step, and whether that buys a ≥ 3× speedup per simulated second.]]
+
+### 7.1 Limitations
+
+- Realized CFL differs between methods at the same target, so comparisons are
+  not on identical particle states.
+- Ablation probes (Section 3) ran once each on the previous solver.
+- The volume metric under-reports large losses; it is accurate near the 5%
+  threshold.
+- The CPU baseline (`cg_cpu_flip_benchmark`) still uses the old 95% blend and
+  forward-Euler advection, so it is not compared with the current GPU solver.
+- The water is an opaque lit mesh; refraction and a skybox are not implemented.
+
+---
+
+## 8. Future work
+
+1. **Density source term in the pressure solve** (next fix for C4): make the
+   projected velocity push over-dense regions apart instead of only
+   correcting positions afterwards.
+2. Finish the CFL sweep, the low-CFL density reference and the speedup
+   analysis (C2, C3, C5).
+3. 1080p and VRAM measurement on the current solver, and a decision on the
+   real-time configuration (grid size, pressure and correction iterations).
+4. Particle-count sweep with the current solver; repeated ablation runs.
+5. A faster pressure solver (e.g. multigrid-preconditioned CG) to replace
+   Jacobi on finer grids.
+
+---
+
+## 9. Team contributions
+
+[[TEAM: fill in per member]]
+
+| Member | Role | Main contributions |
+| :-- | :-- | :-- |
+| Napas Ruttanapunyagorn | Pressure Solver & Evaluation lead | Pressure solver (divergence, Jacobi, projection, extrapolation), CPU reference tests, benchmark harness and experiment layout, volume metric, density correction, validation counter, Jacobi and volume studies |
+| [[TEAMMATE 2]] | [[ROLE]] | [[CONTRIBUTIONS]] |
+| [[TEAMMATE 3]] | [[ROLE]] | [[CONTRIBUTIONS]] |
+
+---
+
+## Appendix A. Reproducing the results
+
+```powershell
+# Jacobi study
+python tools/run_gpu_pair.py --particles 50000 --steps 600 --target-cfl 5 --grid 40 --jacobi <20|40|50|100> --repeats 3 --tag jacobi<N>
+# Volume study (density correction on by default from 859b31d; CG_DENSITY_CORRECTION=0 turns it off)
+python tools/run_gpu_pair.py --experiment volume_cfl5_rtx4060 --tag vol_cfl5 --target-cfl 5 --steps 1800 --grid 40 --jacobi 40 --repeats 3
+python tools/summarize_volume.py results/2026-12-04_volume_cfl5_rtx4060 --sample-every 100
+# CFL sweep (running)
+python tools/run_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag cfl_sweep --target-cfl 1 2 5 8 10 --steps 1800 --grid 40 --jacobi 40 --particles 50000 --repeats 2 --keep-going
+```
+
+Detailed write-ups: `docs/st_flip_jacobi_experiment_summary.md`,
+`docs/st_flip_volume_experiment_summary.md`, `docs/st_flip_experimental_log.md`,
+`docs/implementation_status.md`, `docs/pressure_solver.md`.
