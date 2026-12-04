@@ -36,7 +36,11 @@ stays closer at large steps (29.7% vs 44.9% at CFL 10). In the 1080p preview
 both methods run at 7.9 ms per frame (P95 8.8 ms), which meets 60 FPS. A
 particle-count sweep (50k–500k) keeps 60 FPS up to 250k particles, costs the
 same for both methods at every count (about 3.8 ms per extra 100k particles),
-and uses under 0.3 GiB of VRAM at 500k.
+and uses under 0.3 GiB of VRAM at 500k. Throughput rises from 6.4 to
+20 Mparticles/s with particle count; the particle passes run at about PCIe
+speed because the particle buffer sits in system RAM. Up to CFL 5, larger
+steps lose more kinetic energy (up to 10 points over a CFL 0.25 reference) and
+ST-FLIP loses 2–4 points less than Standard FLIP.
 
 ---
 
@@ -67,7 +71,12 @@ Proposal goals:
 | C4 | Volume loss $E_v = \lvert V_t - V_0\rvert / V_0$ in a closed container | ≤ 5% (stretch ≤ 2%) |
 | C5 | Speedup (wall time per simulated second, ST-FLIP vs. Standard FLIP at its max stable CFL) | ≥ 3× |
 | C6 | Vulkan validation errors | 0 |
-| C7 | VRAM usage | [[CHECK: target from the proposal, if any]] |
+| C7 | VRAM usage | none (reported as a measured metric) |
+
+The proposal also lists metrics without targets, reported for both methods:
+kinetic-energy loss (accuracy and stability, Section 5.11), particle
+throughput in Mparticles/s and memory bandwidth in the CSV export
+(Section 5.10).
 
 ---
 
@@ -416,7 +425,8 @@ The app now logs its own `vkAllocateMemory` total per heap and the
   500k.
 - **The particle buffer is in system RAM, not VRAM.** The mapped buffers
   (particles, grid, pressure) request `HOST_VISIBLE | HOST_COHERENT` and get
-  system memory on this GPU, so every pass reads them over PCIe. This likely
+  system memory on this GPU, so every pass reads them over PCIe. The
+  particle passes run at or below PCIe speed (Section 5.10), so this likely
   limits P2G at high counts (Section 5.8); moving particles to device-local
   memory was not tested.
 
@@ -462,7 +472,88 @@ report `validation_errors=0, validation_warnings=0` (one loader
 `general_message` each, the OBS hook duplicate-layer notice).
 The two CFL 0.25 reference runs also report 0 errors and 0 warnings. The
 1080p preview runs had validation off, as `--benchmark-preview` does by
-default, so they are not counted.
+default, so they are not counted. The 21 kinetic-energy runs (Section 5.11)
+also report 0 errors and 0 warnings.
+
+### 5.10 Particle throughput and memory bandwidth
+
+Both CSV modes now export `particle_throughput_Mparticles_per_s` (particles
+per GPU frame time) and `effective_bandwidth_GBps`, total and per pass group.
+Vulkan has no portable memory counters, so bandwidth is a model: the bytes
+each dispatch must touch (every buffer element it reads or writes counted
+once, particles as whole 32-byte structs, cached re-reads inside a dispatch
+not counted) divided by the pass's GPU time (`tools/bandwidth_model.py`,
+`stepTrafficModel()` in the app). It is a lower bound on the rate the kernels
+move data, not DRAM traffic. One step at 40³ and Jacobi 40 touches 148 MB at
+50k particles and 282 MB at 500k (a fixed 134 MB plus about 296 B per
+particle). The particle-sweep CSVs predate the columns, so the table below is
+computed from their mean pass times (`tools/summarize_throughput.py`; data in
+`results/2026-12-05_particle_sweep_rtx4060/derived/particle_sweep_throughput.csv`).
+Full write-up: `docs/st_flip_metrics_summary.md`.
+
+| Particles | Throughput, Std / ST (Mparticles/s) | Effective bandwidth, Std / ST | Jacobi | G2P | P2G | Advection |
+| --: | --: | --: | --: | --: | --: | --: |
+| 50k | 6.42 / 6.30 | 19.5 / 19.1 GB/s | 83 GB/s | 16.3 GB/s | 7.3 GB/s | 6.3 GB/s |
+| 100k | 10.56 / 10.48 | 17.6 / 17.4 GB/s | 83 GB/s | 15.0 GB/s | 7.5 GB/s | 6.0 GB/s |
+| 250k | 17.43 / 17.16 | 14.7 / 14.5 GB/s | 83 GB/s | 15.0 GB/s | 6.7 GB/s | 6.3 GB/s |
+| 500k | 20.19 / 20.34 | 11.5 / 11.6 GB/s | 88 GB/s | 15.4 GB/s | 4.9 GB/s | 7.0 GB/s |
+
+(Per-pass columns are Standard; ST-FLIP is within 2.5 GB/s.)
+
+- **Throughput rises from 6.4 to 20 Mparticles/s** with particle count,
+  because about 5.7 ms of grid work per frame is fixed; the two methods are
+  within 2% of each other.
+- **No pass is near the 256 GB/s of VRAM.** The Jacobi solve reaches
+  83–88 GB/s on buffers in system RAM, more than five times the PCIe 4.0 ×8
+  link (≈ 15.8 GB/s), so the 64,000-cell grid is being served from the 32 MB
+  L2 cache.
+- **The particle passes run at PCIe speed.** G2P sits at about 15–16 GB/s,
+  the PCIe limit, and P2G and advection run at 5–7.5 GB/s; all three read and
+  write the system-RAM particle buffer. This supports moving that buffer to
+  device-local memory (Section 8).
+- Benchmark-mode values of these columns are about 5× lower because the GPU
+  clocks down between steps (Section 5.6); use the preview numbers.
+
+### 5.11 Kinetic-energy loss
+
+Benchmark CSVs now export the mean kinetic and potential energy per unit
+mass and `kinetic_energy_loss_percent` $= (E_0 - PE - KE)/(E_0 - PE)$: the
+share of the potential energy released so far that is not kinetic energy.
+Setup: dam break, 50k, 40³, Jacobi 40, density correction ON, target CFL
+1/2/5/8/10, 2 repeats per method, runs to about 2.2 simulated seconds;
+reference Standard FLIP at CFL 0.25 (1 run, 1.98 s). All 21 runs: 0
+validation errors. Data: `results/2026-12-05_energy_cfl_sweep_rtx4060/`,
+`results/2026-12-05_energy_ref_rtx4060/` (commit `5336496` plus the
+uncommitted metric columns). Write-up: `docs/st_flip_metrics_summary.md`.
+
+| Target CFL | Free fall (≈ 0.11 s), Std / ST | 0.5 s, Std / ST | 1 s, Std / ST | Mechanical-energy loss at 1 s, Std / ST |
+| --: | --: | --: | --: | --: |
+| 0.25 (ref.) | 7.9% | 68.2% | 82.6% | 56.3% |
+| 1 | 20.0% / 23.9% | 71.5% / 67.5% | 80.2% / 77.9% | 58.4% / 56.0% |
+| 2 | 31.0% / 31.0% | 76.6% / 74.4% | 85.9% / 84.0% | 68.0% / 65.6% |
+| 5 | 45.0% / 44.6% | 78.6% / 76.5% | 87.4% / 85.7% | 73.8% / 71.7% |
+| 8 | 45.0% / 44.6% | 74.1% / 67.3% | 80.5% / 79.9% | 70.1% / 67.7% |
+| 10 | 45.0% / 44.6% | 57.9% / 61.2% | 78.8% / 73.8% | 69.6% / 63.7% |
+
+- **The water falls freely until about 0.12 s**, so loss before that is
+  purely numerical. It depends on the step size, not the method: gravity is
+  added before advection, so each step releases $g\Delta t^2$ of potential
+  energy but adds only $\tfrac12 g^2\Delta t^2$ of kinetic energy. At
+  CFL ≥ 5 the first 0.11 s is two steps, and 45% of the released energy is
+  never kinetic.
+- **After the impact most of the energy is gone in every run** (74–87% by
+  1 s, 83% for the reference), as in a real dam break. Up to CFL 5, Standard
+  FLIP loses 3–10 points more than the reference at 0.5 s (ST-FLIP −1 to 8
+  points), and ST-FLIP loses 2–4
+  points less kinetic energy and 2.1–2.4 points less mechanical energy than
+  Standard at the same CFL, in both repeats.
+- **At CFL 8–10 the metric is confounded by volume loss**: the compressed
+  water sinks into a thinner layer and releases extra potential energy (peak
+  kinetic energy 55–62% of $E_0$ vs 39% for the reference), so the loss reads
+  lower than the reference. This is not less damping.
+- There is no proposal target. Grid damping with FLIP 0.98 adds at most
+  about 5 points by 1 s at CFL ≤ 5; first-order force integration at large
+  steps is the bigger numerical loss.
 
 ---
 
@@ -476,10 +567,13 @@ default, so they are not counted.
 | C4 | Volume loss, CFL 5 | ≤ 5% | 73.3% → 27.5% with correction | 74.7% → 23.6% with correction | **Fail** |
 | C5 | Speedup per simulated second | ≥ 3× | (baseline, CFL 10) | 1.21× (CFL 10) | **Fail** |
 | C6 | Validation errors | 0 | 0 (smoke tests, 10 sweep runs, 2 reference runs) | 0 (smoke tests, 10 sweep runs) | **Pass** |
-| C7 | VRAM | [[CHECK target]] | 75 MiB app / 282 MiB process (50k); 84 / 294 MiB (500k) | same as Standard | **Measured** (no target known) |
+| C7 | VRAM | – (metric only) | 75 MiB app / 282 MiB process (50k); 84 / 294 MiB (500k) | same as Standard | **Measured** |
 | – | Jacobi ablation | – | div 0.45 → 0.051 (20 → 100 it.) | div 1.01 → 0.042; 19–35% below Standard at ≥ 40 it. | **Done** |
 | – | CFL ablation | – | stable to 10; loss 14% → 72% (CFL 1 → 10) | stable to 10; loss 16% → 32% (CFL 1 → 10) | **Done** |
 | – | Particle-count ablation | – | 7.8 → 24.8 ms (50k → 500k), +3.8 ms per 100k | 7.9 → 24.6 ms, +3.7 ms per 100k | **Done** (same cost) |
+| – | Particle throughput (1080p) | – (metric only) | 6.4 → 20.2 Mparticles/s (50k → 500k) | 6.3 → 20.3 Mparticles/s | **Measured** |
+| – | Effective memory bandwidth (model) | – (metric only) | 19.5 → 11.5 GB/s (50k → 500k); Jacobi 83–88, particle passes 5–16 | same within 2.5 GB/s | **Measured** |
+| – | Kinetic-energy loss at 0.5 s (dam break) | – (metric only) | 71.5 / 76.6 / 78.6% (CFL 1 / 2 / 5); ref. CFL 0.25: 68.2% | 67.5 / 74.4 / 76.5% | **Measured** (CFL 8–10 confounded by volume loss) |
 
 ---
 
@@ -568,10 +662,16 @@ python tools/summarize_preview.py results/2026-12-05_preview_1080p_rtx4060
 # Particle-count sweep and VRAM (3 repeats, 6 at 500k; files preview_1080p_n<count>_r<repeat>_<method>.csv)
 build/Release/cg_particle_preview.exe --benchmark-preview <50000|100000|250000|500000> 1800 <csv> 40 <standard|st-flip> surface
 python tools/summarize_particle_sweep.py results/2026-12-05_particle_sweep_rtx4060
+# Particle throughput and effective memory bandwidth (from the particle sweep)
+python tools/summarize_throughput.py results/2026-12-05_particle_sweep_rtx4060
+# Kinetic-energy loss (CFL sweep to ~2.2 s, plus a CFL 0.25 reference)
+python tools/run_gpu_pair.py --experiment energy_cfl_sweep_rtx4060 --tag energy --target-cfl 1 2 5 8 10 --steps 420 220 120 120 120 --grid 40 --jacobi 40 --particles 50000 --repeats 2 --keep-going
+python tools/run_gpu_pair.py --experiment energy_ref_rtx4060 --tag energy_ref --methods standard --target-cfl 0.25 --steps 1400 --grid 40 --jacobi 40 --particles 50000 --repeats 1
+python tools/summarize_energy.py results/2026-12-05_energy_cfl_sweep_rtx4060 --reference results/2026-12-05_energy_ref_rtx4060/raw/gpu_energy_ref_r1_standard.csv
 ```
 
 Detailed write-ups: `docs/st_flip_jacobi_experiment_summary.md`,
 `docs/st_flip_volume_experiment_summary.md`, `docs/st_flip_cfl_sweep_summary.md`,
 `docs/st_flip_density_and_1080p_summary.md`, `docs/st_flip_particle_sweep_summary.md`,
-`docs/st_flip_experimental_log.md`,
+`docs/st_flip_metrics_summary.md`, `docs/st_flip_experimental_log.md`,
 `docs/implementation_status.md`, `docs/pressure_solver.md`.

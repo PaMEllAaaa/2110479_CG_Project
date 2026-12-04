@@ -1,0 +1,82 @@
+{
+  "manifest_version": 1,
+  "experiment": "2026-12-05_energy_ref_rtx4060",
+  "created": "2026-12-05T03:33:45+07:00",
+  "git": {
+    "commit": "53364961437f7080b4652a585edf6beaf29dd133",
+    "branch": "feat/pipeline",
+    "dirty": true,
+    "dirty_files": [
+      "docs/report_draft.md",
+      "src/particle_preview.cpp",
+      "tools/run_gpu_pair.py"
+    ]
+  },
+  "devices": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU"
+  ],
+  "command": [
+    "python.exe",
+    "tools/run_gpu_pair.py",
+    "--experiment",
+    "energy_ref_rtx4060",
+    "--tag",
+    "energy_ref",
+    "--methods",
+    "standard",
+    "--target-cfl",
+    "0.25",
+    "--steps",
+    "1400",
+    "--grid",
+    "40",
+    "--jacobi",
+    "40",
+    "--particles",
+    "50000",
+    "--repeats",
+    "1"
+  ],
+  "params": {
+    "particles": 50000,
+    "steps": 1400,
+    "target_cfl": 0.25,
+    "grid": 40,
+    "jacobi_iterations": 40,
+    "repeats": 1,
+    "tag": "energy_ref",
+    "methods": [
+      "standard"
+    ],
+    "order": "alternating per repeat",
+    "require_gpu": "NVIDIA"
+  },
+  "notes": [
+    "Ran on commit 5336496 plus uncommitted metric changes: src/particle_preview.cpp adds the energy, throughput and effective-bandwidth columns (no simulation change); tools/run_gpu_pair.py adds per-CFL --steps. dirty_files fixed by hand (the recorder cut the first character of the first path). Summary: docs/st_flip_metrics_summary.md",
+    "Reference for the energy sweep: Standard FLIP, target CFL 0.25, 1,400 steps (1.98 s)."
+  ],
+  "raw": [
+    {
+      "file": "raw/gpu_energy_ref_r1_standard.csv",
+      "bytes": 913875,
+      "sha256": "d7b366e23a7a95775c803264effbc4bf3c0297d67380c3561749094d5efc1a04",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "1400",
+        "target_cfl": "0.25"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=1400,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=0.25,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_ref_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    }
+  ],
+  "derived": []
+}

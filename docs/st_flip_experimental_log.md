@@ -329,6 +329,39 @@ Reference: Standard FLIP at target CFL $0.25$, $50{,}000$ particles, $40^3$ grid
 * **The mapped simulation buffers, including the particle buffer, are in system RAM** (the first `HOST_VISIBLE | HOST_COHERENT` type is on heap 1), so the GPU reads them over PCIe. At $500$k P2G gather varies from $4.2$ to $11.7\text{ ms}$ between launches but is constant within a run; this placement is the likely (untested) cause.
 * One first-pass run (250k Standard r2) lost its swapchain after frame $600$ and repeated stale timestamps for $1{,}200$ frames; it was rerun and moved to `incomplete/`. The app now skips such frames (`# skipped_out_of_date_frames`), and the summarizer drops runs with more than $1\%$ repeated timestamps. Two $600$-frame first-pass runs of Section 9.7 show the same artefact; its reported $3{,}600$-frame runs are clean.
 
+### 9.9 Kinetic-Energy Loss, Particle Throughput and Memory Bandwidth
+
+Three proposal metrics without targets, for both methods. Full write-up: `docs/st_flip_metrics_summary.md`.
+
+**CSV export (new).** `--benchmark` CSVs now have `kinetic_energy`, `potential_energy`, `mechanical_energy` (mean per unit mass, potential from the floor), `kinetic_energy_loss_percent` $= (E_0 - PE - KE)/(E_0 - PE)$ and `mechanical_energy_loss_percent` $= (E_0 - E)/E_0$. Both CSV modes have `particle_throughput_Mparticles_per_s` and `effective_bandwidth_GBps` (total and per pass group), plus a `# bandwidth_model=footprint-v1,...` header with the modelled bytes per step. The model (`tools/bandwidth_model.py`, `stepTrafficModel()` in the app) counts the footprint of every dispatch (each buffer element read or written once, particles as whole 32-byte structs), so the effective bandwidth is a lower bound and not DRAM traffic. The old `estimated_memory_bandwidth_GBps` column is removed.
+
+**Throughput and bandwidth (1080p preview, from the Section 9.8 pass times, `tools/summarize_throughput.py`).**
+
+| Particles | Throughput, Std / ST (Mparticles/s) | Effective bandwidth, Std / ST (GB/s) | Jacobi | G2P | P2G | Advection |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| $50$k | $6.42$ / $6.30$ | $19.5$ / $19.1$ | $83$ | $16.3$ | $7.3$ | $6.3$ |
+| $100$k | $10.56$ / $10.48$ | $17.6$ / $17.4$ | $83$ | $15.0$ | $7.5$ | $6.0$ |
+| $250$k | $17.43$ / $17.16$ | $14.7$ / $14.5$ | $83$ | $15.0$ | $6.7$ | $6.3$ |
+| $500$k | $20.19$ / $20.34$ | $11.5$ / $11.6$ | $88$ | $15.4$ | $4.9$ | $7.0$ |
+
+* Nothing is near the $256\text{ GB/s}$ of VRAM. Jacobi runs at $83$–$88\text{ GB/s}$ on system-RAM buffers, so the grid is served from the $32\text{ MB}$ L2. The particle passes run at or below the PCIe 4.0 $\times 8$ rate ($\approx 15.8\text{ GB/s}$), consistent with the system-RAM particle buffer (Section 9.8).
+* A $600$-frame check run with the new build exported $6.8$ Mparticles/s and $20.7\text{ GB/s}$ at $50$k, matching the computed values.
+
+**Kinetic-energy loss** (`results/2026-12-05_energy_cfl_sweep_rtx4060/`, `results/2026-12-05_energy_ref_rtx4060/`; benchmark mode, $50$k, $40^3$, Jacobi $40$, density correction on, target CFL $1/2/5/8/10$ with $420/220/120/120/120$ steps to $\approx 2.2\text{ s}$, $2$ repeats; reference Standard CFL $0.25$, $1{,}400$ steps; commit `5336496` plus uncommitted metric columns; $0$ validation errors in all $21$ runs).
+
+| Target CFL | Free fall ($\approx 0.11\text{ s}$), Std / ST | $0.5\text{ s}$, Std / ST | $1\text{ s}$, Std / ST |
+| ---: | ---: | ---: | ---: |
+| $0.25$ (ref.) | $7.9\%$ | $68.2\%$ | $82.6\%$ |
+| $1$ | $20.0$ / $23.9\%$ | $71.5$ / $67.5\%$ | $80.2$ / $77.9\%$ |
+| $2$ | $31.0$ / $31.0\%$ | $76.6$ / $74.4\%$ | $85.9$ / $84.0\%$ |
+| $5$ | $45.0$ / $44.6\%$ | $78.6$ / $76.5\%$ | $87.4$ / $85.7\%$ |
+| $8$ | $45.0$ / $44.6\%$ | $74.1$ / $67.3\%$ | $80.5$ / $79.9\%$ |
+| $10$ | $45.0$ / $44.6\%$ | $57.9$ / $61.2\%$ | $78.8$ / $73.8\%$ |
+
+* Free-fall loss is numerical and depends on the step size only: gravity is applied before advection, so a step releases $g\Delta t^2$ of potential energy but adds $\tfrac12 g^2 \Delta t^2$ of kinetic energy.
+* Up to CFL $5$ larger steps lose more (Standard $+3$ to $+10$ points over the reference at $0.5\text{ s}$), and ST-FLIP loses $2$–$4$ points less than Standard at the same CFL in both repeats.
+* At CFL $8$–$10$ the compressed water releases extra potential energy (peak kinetic energy $55$–$62\%$ of $E_0$ vs $39\%$), so the metric reads low there and is not comparable.
+
 ## 10. Conclusion and Next Steps
 
 The Jacobi iteration study (Section 9, current solver, $24$ runs on the RTX 4060) shows ST-FLIP with lower post-projection divergence RMS than Standard FLIP at $40$, $50$ and $100$ iterations ($19$–$35\%$ lower) and higher divergence at $20$ iterations. The earlier baseline and ablation results (Sections 4–6) used the previous solver and a $24^3$ grid and point the same way, but are not directly comparable.
@@ -342,6 +375,7 @@ Key findings so far:
 * **Density error (Section 9.6):** both methods fail $\le 5\%$ against a CFL $0.25$ reference ($6.5\%$ at CFL $1$); ST-FLIP is closer at CFL $\ge 2$ ($29.7\%$ vs $44.9\%$ at CFL $10$).
 * **1080p (Section 9.7):** both methods run at $7.9\text{ ms}$ per frame (P95 $8.8\text{ ms}$) in the preview, so C1 passes at $50$k particles; benchmark-mode milliseconds are $4.5$–$7\times$ inflated by GPU idle between steps.
 * **Particle count and VRAM (Section 9.8):** C1 holds up to $250$k particles; both methods cost the same up to $500$k ($\approx 25\text{ ms}$) and use under $0.3\text{ GiB}$ of VRAM; P2G dominates at high counts and reads particles from system RAM.
+* **Metrics without targets (Section 9.9):** throughput $6.4 	o 20$ Mparticles/s ($50$k $	o 500$k); effective bandwidth $11.5$–$19.5	ext{ GB/s}$, with the particle passes at PCIe speed; kinetic-energy loss at $0.5	ext{ s}$ grows with CFL up to $5$ and is $2$–$4$ points lower for ST-FLIP. VRAM is reported as a metric; the proposal sets no target.
 
 ### Not yet measured
 
@@ -370,4 +404,4 @@ python tools\analyze_speedup.py results\<date>_cfl_sweep_rtx4060
 * Step counts are estimates from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$. The scripts report any run that ends before the window.
 * `--keep-going` records a run that crashes in `manifest.json` (`params.failed_runs`) and continues, so one blow-up at CFL $10$ does not abort the sweep.
 
-**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM are complete (Section 9.8).
+**Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM are complete (Section 9.8). Kinetic-energy loss, particle throughput and memory bandwidth are measured (Section 9.9).
