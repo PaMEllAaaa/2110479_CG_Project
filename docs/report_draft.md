@@ -484,8 +484,8 @@ each dispatch must touch (every buffer element it reads or writes counted
 once, particles as whole 32-byte structs, cached re-reads inside a dispatch
 not counted) divided by the pass's GPU time (`tools/bandwidth_model.py`,
 `stepTrafficModel()` in the app). It is a lower bound on the rate the kernels
-move data, not DRAM traffic. One step at 40³ and Jacobi 40 touches 148 MB at
-50k particles and 282 MB at 500k (a fixed 134 MB plus about 296 B per
+move data, not DRAM traffic. One step at 40³ and Jacobi 40 touches 149 MB at
+50k particles and 282 MB at 500k (a fixed 135 MB plus about 296 B per
 particle). The particle-sweep CSVs predate the columns, so the table below is
 computed from their mean pass times (`tools/summarize_throughput.py`; data in
 `results/2026-12-05_particle_sweep_rtx4060/derived/particle_sweep_throughput.csv`).
@@ -493,10 +493,10 @@ Full write-up: `docs/st_flip_metrics_summary.md`.
 
 | Particles | Throughput, Std / ST (Mparticles/s) | Effective bandwidth, Std / ST | Jacobi | G2P | P2G | Advection |
 | --: | --: | --: | --: | --: | --: | --: |
-| 50k | 6.42 / 6.30 | 19.5 / 19.1 GB/s | 83 GB/s | 16.3 GB/s | 7.3 GB/s | 6.3 GB/s |
-| 100k | 10.56 / 10.48 | 17.6 / 17.4 GB/s | 83 GB/s | 15.0 GB/s | 7.5 GB/s | 6.0 GB/s |
-| 250k | 17.43 / 17.16 | 14.7 / 14.5 GB/s | 83 GB/s | 15.0 GB/s | 6.7 GB/s | 6.3 GB/s |
-| 500k | 20.19 / 20.34 | 11.5 / 11.6 GB/s | 88 GB/s | 15.4 GB/s | 4.9 GB/s | 7.0 GB/s |
+| 50k | 6.42 / 6.30 | 19.6 / 19.2 GB/s | 83 GB/s | 16.3 GB/s | 7.3 GB/s | 6.3 GB/s |
+| 100k | 10.56 / 10.48 | 17.7 / 17.5 GB/s | 83 GB/s | 15.0 GB/s | 7.5 GB/s | 6.0 GB/s |
+| 250k | 17.43 / 17.16 | 14.8 / 14.5 GB/s | 83 GB/s | 15.0 GB/s | 6.7 GB/s | 6.3 GB/s |
+| 500k | 20.19 / 20.34 | 11.6 / 11.6 GB/s | 88 GB/s | 15.4 GB/s | 4.9 GB/s | 7.0 GB/s |
 
 (Per-pass columns are Standard; ST-FLIP is within 2.5 GB/s.)
 
@@ -572,7 +572,7 @@ uncommitted metric columns). Write-up: `docs/st_flip_metrics_summary.md`.
 | – | CFL ablation | – | stable to 10; loss 14% → 72% (CFL 1 → 10) | stable to 10; loss 16% → 32% (CFL 1 → 10) | **Done** |
 | – | Particle-count ablation | – | 7.8 → 24.8 ms (50k → 500k), +3.8 ms per 100k | 7.9 → 24.6 ms, +3.7 ms per 100k | **Done** (same cost) |
 | – | Particle throughput (1080p) | – (metric only) | 6.4 → 20.2 Mparticles/s (50k → 500k) | 6.3 → 20.3 Mparticles/s | **Measured** |
-| – | Effective memory bandwidth (model) | – (metric only) | 19.5 → 11.5 GB/s (50k → 500k); Jacobi 83–88, particle passes 5–16 | same within 2.5 GB/s | **Measured** |
+| – | Effective memory bandwidth (model) | – (metric only) | 19.6 → 11.6 GB/s (50k → 500k); Jacobi 83–88, particle passes 5–16 | same within 2.5 GB/s | **Measured** |
 | – | Kinetic-energy loss at 0.5 s (dam break) | – (metric only) | 71.5 / 76.6 / 78.6% (CFL 1 / 2 / 5); ref. CFL 0.25: 68.2% | 67.5 / 74.4 / 76.5% | **Measured** (CFL 8–10 confounded by volume loss) |
 
 ---

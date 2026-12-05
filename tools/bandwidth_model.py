@@ -28,7 +28,7 @@ writes it into the benchmark CSVs; keep the two in sync.
 MODEL_VERSION names the model in CSV headers and derived files.
 """
 
-MODEL_VERSION = "footprint-v1"
+MODEL_VERSION = "footprint-v2"
 
 PARTICLE_BYTES = 32      # vec3 position, vec3 velocity, float time (std430)
 GRID_VEC_BYTES = 16      # vec3 in std430 = 16 bytes per cell
@@ -57,9 +57,9 @@ def pass_bytes(particles, cells, jacobi, density_correction=True):
         # reads particles, cell_type; writes grid_velocities, grid_weights;
         # reads cell_heads, particle_next, weight sums (device)
         "p2g_gather": (p + sc + 2 * vec, sc + 20 * n),
-        # cell_type rw, grid_counts r, grid_weights r, grid_velocities rw,
-        # pre_force_grid_velocities w
-        "grid_normalize": (2 * sc + sc + vec + 2 * vec + vec, 0.0),
+        # cell_type w, grid_counts r, grid_weights rw (.w phase written),
+        # grid_velocities rw, pre_force_grid_velocities w
+        "grid_normalize": (sc + sc + 2 * vec + 2 * vec + vec, 0.0),
         # divergence: grid_velocities r, cell_type r, divergence w
         "divergence": (vec + 2 * sc, 0.0),
         # pressure_clear writes both pressure buffers

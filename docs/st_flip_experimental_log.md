@@ -333,19 +333,20 @@ Reference: Standard FLIP at target CFL $0.25$, $50{,}000$ particles, $40^3$ grid
 
 Three proposal metrics without targets, for both methods. Full write-up: `docs/st_flip_metrics_summary.md`.
 
-**CSV export (new).** `--benchmark` CSVs now have `kinetic_energy`, `potential_energy`, `mechanical_energy` (mean per unit mass, potential from the floor), `kinetic_energy_loss_percent` $= (E_0 - PE - KE)/(E_0 - PE)$ and `mechanical_energy_loss_percent` $= (E_0 - E)/E_0$. Both CSV modes have `particle_throughput_Mparticles_per_s` and `effective_bandwidth_GBps` (total and per pass group), plus a `# bandwidth_model=footprint-v1,...` header with the modelled bytes per step. The model (`tools/bandwidth_model.py`, `stepTrafficModel()` in the app) counts the footprint of every dispatch (each buffer element read or written once, particles as whole 32-byte structs), so the effective bandwidth is a lower bound and not DRAM traffic. The old `estimated_memory_bandwidth_GBps` column is removed.
+**CSV export (new).** `--benchmark` CSVs now have `kinetic_energy`, `potential_energy`, `mechanical_energy` (mean per unit mass, potential from the floor), `kinetic_energy_loss_percent` $= (E_0 - PE - KE)/(E_0 - PE)$ and `mechanical_energy_loss_percent` $= (E_0 - E)/E_0$. Both CSV modes have `particle_throughput_Mparticles_per_s` and `effective_bandwidth_GBps` (total and per pass group), plus a `# bandwidth_model=footprint-v2,...` header with the modelled bytes per step. The model (`tools/bandwidth_model.py`, `stepTrafficModel()` in the app) counts the footprint of every dispatch (each buffer element read or written once, particles as whole 32-byte structs), so the effective bandwidth is a lower bound and not DRAM traffic. The old `estimated_memory_bandwidth_GBps` column is removed.
 
 **Throughput and bandwidth (1080p preview, from the Section 9.8 pass times, `tools/summarize_throughput.py`).**
 
 | Particles | Throughput, Std / ST (Mparticles/s) | Effective bandwidth, Std / ST (GB/s) | Jacobi | G2P | P2G | Advection |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| $50$k | $6.42$ / $6.30$ | $19.5$ / $19.1$ | $83$ | $16.3$ | $7.3$ | $6.3$ |
-| $100$k | $10.56$ / $10.48$ | $17.6$ / $17.4$ | $83$ | $15.0$ | $7.5$ | $6.0$ |
-| $250$k | $17.43$ / $17.16$ | $14.7$ / $14.5$ | $83$ | $15.0$ | $6.7$ | $6.3$ |
-| $500$k | $20.19$ / $20.34$ | $11.5$ / $11.6$ | $88$ | $15.4$ | $4.9$ | $7.0$ |
+| $50$k | $6.42$ / $6.30$ | $19.6$ / $19.2$ | $83$ | $16.3$ | $7.3$ | $6.3$ |
+| $100$k | $10.56$ / $10.48$ | $17.7$ / $17.5$ | $83$ | $15.0$ | $7.5$ | $6.0$ |
+| $250$k | $17.43$ / $17.16$ | $14.8$ / $14.5$ | $83$ | $15.0$ | $6.7$ | $6.3$ |
+| $500$k | $20.19$ / $20.34$ | $11.6$ / $11.6$ | $88$ | $15.4$ | $4.9$ | $7.0$ |
 
 * Nothing is near the $256\text{ GB/s}$ of VRAM. Jacobi runs at $83$–$88\text{ GB/s}$ on system-RAM buffers, so the grid is served from the $32\text{ MB}$ L2. The particle passes run at or below the PCIe 4.0 $\times 8$ rate ($\approx 15.8\text{ GB/s}$), consistent with the system-RAM particle buffer (Section 9.8).
-* A $600$-frame check run with the new build exported $6.8$ Mparticles/s and $20.7\text{ GB/s}$ at $50$k, matching the computed values.
+* A $600$-frame check run with the new build exported $6.8$ Mparticles/s and $20.7\text{ GB/s}$ at $50$k under the earlier model ($20.8\text{ GB/s}$ under footprint-v2), matching the computed values.
+* **Model revision (footprint-v2, after review).** `grid_normalize` now counts `grid_weights` as read-modify-write (it rewrites the `.w` phase weight) and `cell_type` as write-only, adding $12\text{ B}$ per cell ($0.77\text{ MB}$ per step at $40^3$). Effective bandwidth rises by about $0.1\text{ GB/s}$ and grid operations from $3.5$–$3.9$ to $3.7$–$4.2\text{ GB/s}$; the other pass groups are unchanged. Raw CSVs written before the change keep their footprint-v1 values.
 
 **Kinetic-energy loss** (`results/2026-12-05_energy_cfl_sweep_rtx4060/`, `results/2026-12-05_energy_ref_rtx4060/`; benchmark mode, $50$k, $40^3$, Jacobi $40$, density correction on, target CFL $1/2/5/8/10$ with $420/220/120/120/120$ steps to $\approx 2.2\text{ s}$, $2$ repeats; reference Standard CFL $0.25$, $1{,}400$ steps; commit `5336496` plus uncommitted metric columns; $0$ validation errors in all $21$ runs).
 
@@ -375,7 +376,7 @@ Key findings so far:
 * **Density error (Section 9.6):** both methods fail $\le 5\%$ against a CFL $0.25$ reference ($6.5\%$ at CFL $1$); ST-FLIP is closer at CFL $\ge 2$ ($29.7\%$ vs $44.9\%$ at CFL $10$).
 * **1080p (Section 9.7):** both methods run at $7.9\text{ ms}$ per frame (P95 $8.8\text{ ms}$) in the preview, so C1 passes at $50$k particles; benchmark-mode milliseconds are $4.5$–$7\times$ inflated by GPU idle between steps.
 * **Particle count and VRAM (Section 9.8):** C1 holds up to $250$k particles; both methods cost the same up to $500$k ($\approx 25\text{ ms}$) and use under $0.3\text{ GiB}$ of VRAM; P2G dominates at high counts and reads particles from system RAM.
-* **Metrics without targets (Section 9.9):** throughput $6.4 	o 20$ Mparticles/s ($50$k $	o 500$k); effective bandwidth $11.5$–$19.5	ext{ GB/s}$, with the particle passes at PCIe speed; kinetic-energy loss at $0.5	ext{ s}$ grows with CFL up to $5$ and is $2$–$4$ points lower for ST-FLIP. VRAM is reported as a metric; the proposal sets no target.
+* **Metrics without targets (Section 9.9):** throughput $6.4 \to 20$ Mparticles/s ($50$k $\to 500$k); effective bandwidth $11.6$–$19.6\text{ GB/s}$, with the particle passes at PCIe speed; kinetic-energy loss at $0.5\text{ s}$ grows with CFL up to $5$ and is $2$–$4$ points lower for ST-FLIP. VRAM is reported as a metric; the proposal sets no target.
 
 ### Not yet measured
 

@@ -32,7 +32,7 @@
     "500k got 3 extra repeats per method because P2G gather time differs between launches (4.2-11.7 ms, constant within a run), which made 3 repeats too noisy to compare the methods.",
     "gpu_clocks.csv / gpu_clocks_extra.csv: nvidia-smi every 500 ms; GPU at P0 2.49-2.52 GHz during runs, max 67 C.",
     "derived/ written by: python tools/summarize_particle_sweep.py results/2026-12-05_particle_sweep_rtx4060",
-    "derived/particle_sweep_throughput.csv (2026-12-05, later): particle throughput and effective memory bandwidth from the mean pass times, python tools/summarize_throughput.py results/2026-12-05_particle_sweep_rtx4060; see docs/st_flip_metrics_summary.md"
+    "derived/particle_sweep_throughput.csv (2026-12-05, later): particle throughput and effective memory bandwidth from the mean pass times, python tools/summarize_throughput.py results/2026-12-05_particle_sweep_rtx4060; see docs/st_flip_metrics_summary.md; regenerated 2026-12-05 with bandwidth model footprint-v2 (grid_normalize counts grid_weights as read-modify-write and cell_type as write-only)"
   ],
   "raw": [
     {
@@ -621,8 +621,8 @@
     },
     {
       "file": "derived/particle_sweep_throughput.csv",
-      "bytes": 2472,
-      "sha256": "783a5a85b848fd659675bf0d90aab3ccf38d2f1cb826b1bd4596f618ee104426",
+      "bytes": 2451,
+      "sha256": "5312d4903720b36e9feb4d4debd32163ed5f737ed6e083f7972230c8293ca360",
       "fields": {},
       "header": []
     }

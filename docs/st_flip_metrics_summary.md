@@ -24,7 +24,7 @@ Build: `src/particle_preview.cpp` (uncommitted on top of `2dff938`). New columns
 | `effective_bandwidth_GBps` | both | modelled bytes of one step / GPU time of the simulation passes |
 | `<group>_effective_GBps` | both | the same per pass group (p2g, grid_operations, pressure_solve, projection, g2p, advection, density_correction) |
 
-A new `# bandwidth_model=footprint-v1,model_step_bytes=...` header line gives
+A new `# bandwidth_model=footprint-v2,model_step_bytes=...` header line gives
 the byte model of the run, total, per heap and per group. The benchmark CSV
 header also records `energy_e0` and `energy_pe0`. The old
 `estimated_memory_bandwidth_GBps` column (a per-particle constant that assumed
@@ -41,19 +41,23 @@ written once, read-modify-write twice; a particle access counts the whole
 advection) are served by the caches and not counted. The numbers are
 therefore a **lower bound** on the rate the kernels move data, and they are
 not DRAM traffic. `tools/bandwidth_model.py` and `stepTrafficModel()` in the
-app implement the same model; the smoke run's header (148.43 MB per step at
-50k) matches the Python value.
+app implement the same model; a 60-step check run's header (149.20 MB per step at
+50k) matches the Python value. Version footprint-v2 (after review) counts
+`grid_weights` in `grid_normalize` as read-modify-write, since the pass
+rewrites the `.w` phase weight, and `cell_type` there as write-only; that
+adds 12 B per cell (0.77 MB per step at 40³) to footprint-v1. CSVs written
+before the change carry `footprint-v1` in their header.
 
 Per step at 40³, Jacobi 40, density correction on:
 
 | Particles | Bytes per step | in host-visible (system RAM) buffers | in VRAM buffers |
 | --: | --: | --: | --: |
-| 50k | 148 MB | 145 MB | 3.0 MB |
-| 100k | 163 MB | 158 MB | 5.0 MB |
+| 50k | 149 MB | 146 MB | 3.0 MB |
+| 100k | 164 MB | 159 MB | 5.0 MB |
 | 250k | 208 MB | 197 MB | 11.0 MB |
 | 500k | 282 MB | 261 MB | 21.0 MB |
 
-The fixed 134 MB is the grid passes (Jacobi alone is 82 MB: 40 iterations ×
+The fixed 135 MB is the grid passes (Jacobi alone is 82 MB: 40 iterations ×
 32 B × 64,000 cells); each particle adds about 296 B.
 
 Hardware reference: RTX 4060 Laptop, 128-bit GDDR6 at 16 Gbps = 256 GB/s
@@ -69,31 +73,31 @@ the new columns, using the mean pass times:
 
 | Particles | Throughput, Std / ST (Mparticles/s, whole frame) | Throughput, simulation passes only | Effective bandwidth, Std / ST (GB/s) |
 | --: | --: | --: | --: |
-| 50k | 6.42 / 6.30 | 6.56 / 6.43 | 19.5 / 19.1 |
-| 100k | 10.56 / 10.48 | 10.77 / 10.69 | 17.6 / 17.4 |
-| 250k | 17.43 / 17.16 | 17.73 / 17.45 | 14.7 / 14.5 |
-| 500k | 20.19 / 20.34 | 20.46 / 20.62 | 11.5 / 11.6 |
+| 50k | 6.42 / 6.30 | 6.56 / 6.43 | 19.6 / 19.2 |
+| 100k | 10.56 / 10.48 | 10.77 / 10.69 | 17.7 / 17.5 |
+| 250k | 17.43 / 17.16 | 17.73 / 17.45 | 14.8 / 14.5 |
+| 500k | 20.19 / 20.34 | 20.46 / 20.62 | 11.6 / 11.6 |
 
 Per pass group, Standard (ST-FLIP is within 2.5 GB/s of these in every cell):
 
 | Particles | P2G | Grid ops | Pressure (Jacobi) | Projection + extrap. | G2P | Advection | Density corr. |
 | --: | --: | --: | --: | --: | --: | --: | --: |
-| 50k | 7.3 | 3.5 | 83.1 | 13.3 | 16.3 | 6.3 | 33.5 |
-| 100k | 7.5 | 3.6 | 83.0 | 12.4 | 15.0 | 6.0 | 30.6 |
-| 250k | 6.7 | 3.8 | 83.1 | 14.4 | 15.0 | 6.3 | 27.5 |
-| 500k | 4.9 | 3.9 | 87.6 | 15.1 | 15.4 | 7.0 | 27.0 |
+| 50k | 7.3 | 3.7 | 83.1 | 13.3 | 16.3 | 6.3 | 33.5 |
+| 100k | 7.5 | 3.9 | 83.0 | 12.4 | 15.0 | 6.0 | 30.6 |
+| 250k | 6.7 | 4.1 | 83.1 | 14.4 | 15.0 | 6.3 | 27.5 |
+| 500k | 4.9 | 4.2 | 87.6 | 15.1 | 15.4 | 7.0 | 27.0 |
 
 - **Throughput grows with particle count** (6.4 → 20 Mparticles/s) because the
   ~5.7 ms of grid work is fixed; it flattens above 250k as per-particle passes
   take over. Both methods are the same within 2%.
-- **Effective bandwidth falls** from 19.5 to 11.5 GB/s as the share of
+- **Effective bandwidth falls** from 19.6 to 11.6 GB/s as the share of
   particle passes grows, and every figure is far below the 256 GB/s of VRAM.
   The simulation is not VRAM-bandwidth bound.
 - **The grid passes run from L2.** Jacobi reaches 83–88 GB/s on buffers that
   live in *system RAM*, more than five times the PCIe link, which is only
   possible because the 64,000-cell grid (about 2 MB per pass) stays in the
   32 MB L2 between iterations. Grid clear and normalize, which write
-  host-visible buffers, reach only 3.5–3.9 GB/s.
+  host-visible buffers, reach only 3.7–4.2 GB/s.
 - **The particle passes run at PCIe speed.** G2P (15–16 GB/s, reads and
   writes) runs at about the PCIe 4.0 ×8 rate; P2G (5–7.5 GB/s, falling to 4.9 at 500k) and advection
   (6–7 GB/s) are below it. All three read and write the particle buffer,
@@ -101,7 +105,7 @@ Per pass group, Standard (ST-FLIP is within 2.5 GB/s of these in every cell):
   for moving the particle buffer to device-local memory.
 - **Check of the new columns.** A 600-frame `--benchmark-preview` run per
   method at 50k with the new build (`results/_scratch/metrics/`, not kept)
-  exported 6.81 / 6.78 Mparticles/s and 20.7 / 20.6 GB/s (Standard / ST),
+  exported 6.81 / 6.78 Mparticles/s and 20.7 / 20.6 GB/s (Standard / ST; 20.8 / 20.7 under footprint-v2),
   Jacobi 82.9 GB/s, G2P 17.2 / 17.4 GB/s, P2G 7.5 / 7.6 GB/s, in line with
   the values computed from the sweep.
 - **Benchmark mode is not comparable.** In `--benchmark` the GPU clocks down

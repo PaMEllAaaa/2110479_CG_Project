@@ -330,7 +330,7 @@ std::array<double, kGpuPassGroupCount> groupGpuPassTimes(
 // whole 32-byte struct. Cached re-reads inside a dispatch (P2G neighbour
 // bins, RK3 sub-steps) are not counted, so bytes / GPU time is a lower bound
 // on the rate the kernels move data, not DRAM traffic.
-constexpr const char *kTrafficModelVersion = "footprint-v1";
+constexpr const char *kTrafficModelVersion = "footprint-v2";
 struct StepTrafficModel {
   std::array<double, kGpuPassGroupCount> groupBytes{};
   double hostVisibleBytes = 0.0;  // mapped buffers: system RAM on the 4060
@@ -353,7 +353,7 @@ StepTrafficModel stepTrafficModel(size_t particles, uint32_t cells,
   const double binDevice = 2.0 * sc + 20.0 * n;
   const double gatherHost = p + sc + 2.0 * vec;
   const double gatherDevice = sc + 20.0 * n;
-  const double normalizeHost = 3.0 * sc + 4.0 * vec;
+  const double normalizeHost = 2.0 * sc + 5.0 * vec;
   const double divergenceHost = vec + 2.0 * sc;
   const double pressureClearHost = 2.0 * sc;
   const double jacobiHost = jacobiIterations * (4.0 * sc + vec);
@@ -532,7 +532,7 @@ public:
     parameterBarrier.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
     parameterBarrier.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
     parameterBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    parameterBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    parameterBarrier.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
     parameterBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     parameterBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     parameterBarrier.buffer = parameterBuffer_;
@@ -813,12 +813,13 @@ public:
     imageLayouts_[imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
     if (collectParticleMetrics_) {
-      VkBufferMemoryBarrier2 hostBarriers[4]{};
-      const VkBuffer buffers[] = {particleBuffer_, countBuffer_,
-                                  cellTypeBuffer_, gridWeightBuffer_};
-      const VkDeviceSize sizes[] = {VK_WHOLE_SIZE, VK_WHOLE_SIZE,
-                                    VK_WHOLE_SIZE, VK_WHOLE_SIZE};
-      for (uint32_t index = 0; index < 4; ++index) {
+      // Every buffer collectBenchmarkMetrics() reads through its mapping.
+      constexpr uint32_t kHostReadBufferCount = 6;
+      VkBufferMemoryBarrier2 hostBarriers[kHostReadBufferCount]{};
+      const VkBuffer buffers[kHostReadBufferCount] = {
+          particleBuffer_, countBuffer_, cellTypeBuffer_,
+          gridWeightBuffer_, gridBuffer_, divergenceBuffer_};
+      for (uint32_t index = 0; index < kHostReadBufferCount; ++index) {
         hostBarriers[index] = {
             VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
         hostBarriers[index].srcStageMask =
@@ -831,10 +832,10 @@ public:
         hostBarriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         hostBarriers[index].buffer = buffers[index];
         hostBarriers[index].offset = 0;
-        hostBarriers[index].size = sizes[index];
+        hostBarriers[index].size = VK_WHOLE_SIZE;
       }
       VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      hostDependency.bufferMemoryBarrierCount = 4;
+      hostDependency.bufferMemoryBarrierCount = kHostReadBufferCount;
       hostDependency.pBufferMemoryBarriers = hostBarriers;
       vkCmdPipelineBarrier2(commandBuffer_, &hostDependency);
     }
