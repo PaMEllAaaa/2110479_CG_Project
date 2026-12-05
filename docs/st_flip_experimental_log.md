@@ -388,21 +388,21 @@ These proposal criteria have no result yet:
 The CFL sweep, max stable CFL and speedup are in Section 9.5, the density error against a low-CFL reference in Section 9.6 (fails), 1080p frame time in Section 9.7 (passes at $50$k), and the particle-count sweep with VRAM in Section 9.8 (C1 holds up to $250$k).
 
 
-### Planned measurements and analysis tools
+### Reproducing the sweep and analysis tools
 
-The analysis scripts below are written and tested on synthetic CSVs and on the Section 9 CSVs; they have not been run on real sweep data because the sweep has not been run. Commands assume the current solver, $50{,}000$ particles, a $40^3$ grid and $40$ Jacobi iterations (ST-FLIP's minimum effective count, and the setting of the CFL-5 volume measurement):
+These commands produced the CFL sweep (Section 9.5, `results/2026-12-04_cfl_sweep_rtx4060/`) and the density reference (Section 9.6, `results/2026-12-05_density_ref_rtx4060/`): $50{,}000$ particles, a $40^3$ grid and $40$ Jacobi iterations (ST-FLIP's minimum effective count, and the setting of the CFL-5 volume measurement). The full list for every experiment is in Appendix A of `docs/report.md`.
 
 ```powershell
-python tools\run_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag sweep --target-cfl 1 2 5 8 10 --steps 600 --grid 40 --jacobi 40 --repeats 3 --keep-going
+python tools\run_gpu_pair.py --experiment cfl_sweep_rtx4060 --tag cfl_sweep --target-cfl 1 2 5 8 10 --steps 1800 --grid 40 --jacobi 40 --particles 50000 --repeats 2 --keep-going
 python tools\run_gpu_pair.py --experiment density_ref_rtx4060 --tag ref --methods standard --target-cfl 0.25 --steps 1800 --grid 40 --jacobi 40 --repeats 2
-python tools\analyze_cfl_sweep.py results\<date>_cfl_sweep_rtx4060
-python tools\compare_density_to_reference.py --reference results\<date>_density_ref_rtx4060\raw\gpu_ref_r1_standard.csv --reference results\<date>_density_ref_rtx4060\raw\gpu_ref_r2_standard.csv results\<date>_cfl_sweep_rtx4060
-python tools\analyze_speedup.py results\<date>_cfl_sweep_rtx4060
+python tools\analyze_cfl_sweep.py results\2026-12-04_cfl_sweep_rtx4060
+python tools\compare_density_to_reference.py --reference results\2026-12-05_density_ref_rtx4060\raw\gpu_ref_r1_standard.csv --reference results\2026-12-05_density_ref_rtx4060\raw\gpu_ref_r2_standard.csv results\2026-12-04_cfl_sweep_rtx4060 --out results\2026-12-05_density_ref_rtx4060\derived
+python tools\analyze_speedup.py results\2026-12-04_cfl_sweep_rtx4060
 ```
 
 * `analyze_cfl_sweep.py` calls a run *stable* if it wrote every step (the benchmark exits on non-finite particles or divergence), all values are finite, max particle speed stays below $10\text{ m/s}$, no particle leaves the P2G grid, and at most $0.5\%$ of particles are inside obstacles. The max stable CFL is the highest target CFL at which every repeat, and every lower CFL, is stable. It also reports the highest CFL that keeps particle-density volume loss at or below $5\%$, and realized mean and P95 CFL, because realized CFL differs from the target (Section 9.3).
 * Comparisons use the first $3$ simulated seconds (the dam-break phase) by default. After the water settles the benchmark caps $\Delta t$ at $0.1\text{ s}$ at every CFL target, so whole-run averages would hide the difference between CFL targets. In the Section 9 runs only about $55$ steps fall in the first $3\text{ s}$ at CFL $5$; `--window` changes this.
-* Step counts are estimates from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$. The scripts report any run that ends before the window.
+* Step counts come from the Section 9 speed profile: about $200$ steps cover $3\text{ s}$ at CFL $1$ and about $870$ at CFL $0.25$, so $1{,}800$ steps cover the window at every target. The scripts report any run that ends before the window.
 * `--keep-going` records a run that crashes in `manifest.json` (`params.failed_runs`) and continues, so one blow-up at CFL $10$ does not abort the sweep.
 
 **Current status:** the Jacobi study is complete on the current solver. The CFL-5 volume-loss measurement is complete (Section 9.4) and fails the target. The CFL sweep and speedup (Section 9.5), the low-CFL density reference (Section 9.6, fails) and 1080p preview frame time (Section 9.7, passes at $50$k) are complete. The particle-count ablation and VRAM are complete (Section 9.8). Kinetic-energy loss, particle throughput and memory bandwidth are measured (Section 9.9).

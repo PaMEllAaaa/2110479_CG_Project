@@ -4,6 +4,10 @@ The proposal sets a minimum point-cloud target of 50,000 particles at 60 FPS
 (16.6 ms/frame), while its headline target also calls for a complete FLIP / ST-FLIP
 step at that scale on a consumer GPU.
 
+> Later results (CFL sweep, density error, 1080p frame time, particle-count
+> sweep, VRAM, throughput, bandwidth and kinetic-energy loss, 2026-12-05) are
+> in `docs/report.md`; this file records the state on 2026-12-04.
+
 ## Current state (2026-12-04)
 
 The GPU solver changed on 2026-12-04 (commit `f08873a`):
