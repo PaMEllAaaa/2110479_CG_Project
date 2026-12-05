@@ -35,12 +35,27 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bandwidth_model import MODEL_VERSION, step_bytes  # noqa: E402
 from benchmark_runs import (load_run, mean, svg_scatter,  # noqa: E402
                             value_at_time, write_csv)
 
 TIMES = (0.25, 0.5, 1.0, 2.0)
 KE = "kinetic_energy_loss_percent"
 ME = "mechanical_energy_loss_percent"
+
+
+def bandwidth_rescale(run):
+    """Factor that converts the run's recorded bandwidth to MODEL_VERSION."""
+    if run.header.get("bandwidth_model") == MODEL_VERSION:
+        return 1.0
+    cells = 1
+    for size in run.header["grid"].split("x"):
+        cells *= int(size)
+    total, _, _ = step_bytes(
+        int(run.header["particle_count"]), cells,
+        int(run.header["pressure_iterations"]),
+        run.header.get("density_correction", "on") == "on")
+    return total / float(run.header["model_step_bytes"])
 
 
 def run_record(run):
@@ -59,7 +74,12 @@ def run_record(run):
         r["kinetic_energy"] for r in run.rows) / e0
     rec["mean_gpu_frame_ms"] = mean(run.column("gpu_frame_time_ms"))
     if run.has("effective_bandwidth_GBps"):
-        rec["mean_effective_bandwidth_GBps"] = mean(
+        # Bandwidth is model bytes / GPU time, so a run written under an
+        # older byte model is rescaled to the current one (raw/ stays as
+        # recorded; its header names the model it used).
+        scale = bandwidth_rescale(run)
+        rec["bandwidth_model"] = MODEL_VERSION
+        rec["mean_effective_bandwidth_GBps"] = scale * mean(
             [v for v in run.column("effective_bandwidth_GBps") if v == v])
         rec["mean_throughput_Mps"] = mean(
             run.column("particle_throughput_Mparticles_per_s"))

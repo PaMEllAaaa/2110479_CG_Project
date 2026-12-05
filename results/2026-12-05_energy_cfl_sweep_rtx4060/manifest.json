@@ -73,7 +73,7 @@
   },
   "notes": [
     "Ran on commit 5336496 plus uncommitted metric changes: src/particle_preview.cpp adds the energy, throughput and effective-bandwidth columns (no simulation change); tools/run_gpu_pair.py adds per-CFL --steps. dirty_files fixed by hand (the recorder cut the first character of the first path). Summary: docs/st_flip_metrics_summary.md",
-    "derived/ written by: python tools/summarize_energy.py results/2026-12-05_energy_cfl_sweep_rtx4060 --reference results/2026-12-05_energy_ref_rtx4060/raw/gpu_energy_ref_r1_standard.csv"
+    "derived/ written by: python tools/summarize_energy.py results/2026-12-05_energy_cfl_sweep_rtx4060 --reference results/2026-12-05_energy_ref_rtx4060/raw/gpu_energy_ref_r1_standard.csv; regenerated 2026-12-05 after the review: mean_effective_bandwidth_GBps in energy_runs.csv and energy_summary.csv is rescaled from the raw footprint-v1 values to bandwidth model footprint-v2 (+0.5%); energy columns unchanged, raw/ untouched"
   ],
   "raw": [
     {
@@ -500,15 +500,15 @@
   "derived": [
     {
       "file": "derived/energy_runs.csv",
-      "bytes": 6042,
-      "sha256": "6ebd4c048a88fd374dff3eeff0b4f2e745af730ddabf3a8c368997e827de411a",
+      "bytes": 6337,
+      "sha256": "c15e05af62cb3931adbc4bf6e2917d1a8be244858a2aaed94e1367594cd182e4",
       "fields": {},
       "header": []
     },
     {
       "file": "derived/energy_summary.csv",
-      "bytes": 6165,
-      "sha256": "720805904b89a7726ec1228bc5f0237070fb4b86ba0578f744ab63d9dd0dba25",
+      "bytes": 6164,
+      "sha256": "9f55e779be831004989bb6b2dcda7f8351212f3695e17aa09d9c1935f0dcf260",
       "fields": {},
       "header": []
     },
