@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 3) buffer PressureABuffer {
+    float pressure_a[];
+};
+
+layout(std430, binding = 4) buffer PressureBBuffer {
+    float pressure_b[];
+};
+
+uint cellCount() {
+    return uint(params.grid_size_x) *
+           uint(params.grid_size_y) *
+           uint(params.grid_size_z);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= cellCount()) return;
+
+    pressure_a[index] = 0.0;
+    pressure_b[index] = 0.0;
+}

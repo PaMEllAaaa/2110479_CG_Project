@@ -1,0 +1,383 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "obstacles.glsl"
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint surface_resolution = 40u;
+const uint cube_resolution = surface_resolution - 1u;
+const uint surface_cube_count =
+    cube_resolution * cube_resolution * cube_resolution;
+const uint max_vertices_per_cube = 36u;
+
+struct SurfaceVertex {
+    vec4 position;
+    vec4 normal;
+};
+
+layout(std430, binding = 9) readonly buffer SmoothedSurfaceDensityBuffer {
+    float surface_density[];
+};
+
+layout(std430, binding = 10) writeonly buffer SurfaceVertexBuffer {
+    SurfaceVertex surface_vertices[];
+};
+
+layout(std430, binding = 11) buffer SurfaceDrawCommandBuffer {
+    uint vertex_count;
+    uint instance_count;
+    uint first_vertex;
+    uint first_instance;
+};
+
+const ivec3 corner_offsets[8] = ivec3[8](
+    ivec3(0, 0, 0), ivec3(1, 0, 0),
+    ivec3(1, 1, 0), ivec3(0, 1, 0),
+    ivec3(0, 0, 1), ivec3(1, 0, 1),
+    ivec3(1, 1, 1), ivec3(0, 1, 1)
+);
+
+const ivec2 edge_corners[12] = ivec2[12](
+    ivec2(0, 1), ivec2(1, 2), ivec2(2, 3), ivec2(3, 0),
+    ivec2(4, 5), ivec2(5, 6), ivec2(6, 7), ivec2(7, 4),
+    ivec2(0, 4), ivec2(1, 5), ivec2(2, 6), ivec2(3, 7)
+);
+
+const ivec4 face_corners[6] = ivec4[6](
+    ivec4(0, 1, 2, 3), ivec4(4, 5, 6, 7),
+    ivec4(0, 1, 5, 4), ivec4(1, 2, 6, 5),
+    ivec4(2, 3, 7, 6), ivec4(3, 0, 4, 7)
+);
+
+const ivec4 face_edges[6] = ivec4[6](
+    ivec4(0, 1, 2, 3), ivec4(4, 5, 6, 7),
+    ivec4(0, 9, 4, 8), ivec4(1, 10, 5, 9),
+    ivec4(2, 11, 6, 10), ivec4(3, 8, 7, 11)
+);
+
+uint flatten(ivec3 cell) {
+    return uint(cell.x) +
+           uint(cell.y) * surface_resolution +
+           uint(cell.z) * surface_resolution * surface_resolution;
+}
+
+float density_at(ivec3 cell) {
+    if (any(lessThan(cell, ivec3(0))) ||
+        any(greaterThanEqual(cell, ivec3(surface_resolution)))) {
+        return 0.0;
+    }
+    return surface_density[flatten(cell)];
+}
+
+vec3 density_gradient(ivec3 cell) {
+    return vec3(
+        density_at(cell + ivec3(1, 0, 0)) -
+            density_at(cell - ivec3(1, 0, 0)),
+        density_at(cell + ivec3(0, 1, 0)) -
+            density_at(cell - ivec3(0, 1, 0)),
+        density_at(cell + ivec3(0, 0, 1)) -
+            density_at(cell - ivec3(0, 0, 1))
+    );
+}
+
+void consider_surface(
+    vec3 position,
+    vec3 candidate,
+    vec3 candidate_normal,
+    inout float nearest_distance,
+    inout vec3 nearest_position,
+    inout vec3 nearest_normal
+) {
+    float candidate_distance = distance(position, candidate);
+    if (candidate_distance < nearest_distance) {
+        nearest_distance = candidate_distance;
+        nearest_position = candidate;
+        nearest_normal = candidate_normal;
+    }
+}
+
+vec3 closest_cube_surface(vec3 position, out vec3 surface_normal) {
+    vec3 closest = clamp(position, cube_min, cube_max);
+    if (all(greaterThanEqual(position, cube_min)) &&
+        all(lessThanEqual(position, cube_max))) {
+        vec3 to_min = position - cube_min;
+        vec3 to_max = cube_max - position;
+        float nearest_distance = to_min.x;
+        closest = vec3(cube_min.x, position.yz);
+        surface_normal = vec3(-1.0, 0.0, 0.0);
+        if (to_max.x < nearest_distance) {
+            nearest_distance = to_max.x;
+            closest = vec3(cube_max.x, position.yz);
+            surface_normal = vec3(1.0, 0.0, 0.0);
+        }
+        if (to_min.y < nearest_distance) {
+            nearest_distance = to_min.y;
+            closest = vec3(position.x, cube_min.y, position.z);
+            surface_normal = vec3(0.0, -1.0, 0.0);
+        }
+        if (to_max.y < nearest_distance) {
+            nearest_distance = to_max.y;
+            closest = vec3(position.x, cube_max.y, position.z);
+            surface_normal = vec3(0.0, 1.0, 0.0);
+        }
+        if (to_min.z < nearest_distance) {
+            nearest_distance = to_min.z;
+            closest = vec3(position.xy, cube_min.z);
+            surface_normal = vec3(0.0, 0.0, -1.0);
+        }
+        if (to_max.z < nearest_distance) {
+            closest = vec3(position.xy, cube_max.z);
+            surface_normal = vec3(0.0, 0.0, 1.0);
+        }
+    } else {
+        vec3 offset = position - closest;
+        surface_normal = length(offset) > 1e-8
+                             ? normalize(offset)
+                             : vec3(0.0, 1.0, 0.0);
+    }
+    return closest;
+}
+
+vec3 closest_cone_surface(vec3 position, out vec3 surface_normal) {
+    vec2 radial = position.xz - cone_center;
+    float radial_distance = length(radial);
+    vec2 radial_direction =
+        radial_distance > 1e-8 ? radial / radial_distance : vec2(1.0, 0.0);
+    vec2 query = vec2(radial_distance, position.y - cone_base_y);
+
+    vec2 base_point = vec2(clamp(radial_distance, 0.0, cone_radius), 0.0);
+    vec2 side_start = vec2(cone_radius, 0.0);
+    vec2 side_direction = vec2(-cone_radius, cone_height);
+    float side_amount = clamp(
+        dot(query - side_start, side_direction) /
+            dot(side_direction, side_direction),
+        0.0, 1.0);
+    vec2 side_point = side_start + side_amount * side_direction;
+
+    if (distance(query, base_point) < distance(query, side_point)) {
+        surface_normal = vec3(0.0, -1.0, 0.0);
+        return vec3(cone_center + radial_direction * base_point.x,
+                    cone_base_y);
+    }
+
+    surface_normal = normalize(vec3(
+        radial_direction.x, cone_radius / cone_height,
+        radial_direction.y));
+    return vec3(cone_center + radial_direction * side_point.x,
+                cone_base_y + side_point.y);
+}
+
+void apply_wetting(inout vec3 position, inout vec3 normal) {
+    float nearest_distance = 1e30;
+    vec3 nearest_position = position;
+    vec3 nearest_normal = vec3(0.0, 1.0, 0.0);
+
+    consider_surface(position, vec3(0.0, position.yz), vec3(1.0, 0.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(1.0, position.yz), vec3(-1.0, 0.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.x, 0.0, position.z),
+                     vec3(0.0, 1.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.x, 1.0, position.z),
+                     vec3(0.0, -1.0, 0.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.xy, 0.0), vec3(0.0, 0.0, 1.0),
+                     nearest_distance, nearest_position, nearest_normal);
+    consider_surface(position, vec3(position.xy, 1.0), vec3(0.0, 0.0, -1.0),
+                     nearest_distance, nearest_position, nearest_normal);
+
+    vec3 obstacle_normal;
+    vec3 cube_surface = closest_cube_surface(position, obstacle_normal);
+    consider_surface(position, cube_surface, obstacle_normal,
+                     nearest_distance, nearest_position, nearest_normal);
+    vec3 cone_surface = closest_cone_surface(position, obstacle_normal);
+    consider_surface(position, cone_surface, obstacle_normal,
+                     nearest_distance, nearest_position, nearest_normal);
+
+    const float contact_distance = 0.045;
+    const float contact_band = 0.08;
+    float contact_weight =
+        1.0 - smoothstep(contact_distance, contact_band, nearest_distance);
+    if (contact_weight <= 0.0) return;
+
+    position = mix(position, nearest_position + nearest_normal * 0.002,
+                   contact_weight);
+    vec3 tangent_normal =
+        normal - dot(normal, nearest_normal) * nearest_normal;
+    if (dot(tangent_normal, tangent_normal) > 1e-8) {
+        normal = normalize(mix(normal, normalize(tangent_normal),
+                               contact_weight));
+    } else {
+        normal = nearest_normal;
+    }
+}
+
+void connect_edges(
+    int first,
+    int second,
+    inout int adjacency[24],
+    inout int degree[12]
+) {
+    if (degree[first] < 2 && degree[second] < 2) {
+        adjacency[first * 2 + degree[first]] = second;
+        adjacency[second * 2 + degree[second]] = first;
+        degree[first]++;
+        degree[second]++;
+    }
+}
+
+void main() {
+    uint cube_index = gl_GlobalInvocationID.x;
+    if (cube_index >= surface_cube_count) return;
+
+    uint plane_size = cube_resolution * cube_resolution;
+    ivec3 cube = ivec3(
+        int(cube_index % cube_resolution),
+        int((cube_index / cube_resolution) % cube_resolution),
+        int(cube_index / plane_size)
+    );
+
+    float expected_particles_per_cell =
+        float(params.particle_count) /
+        (0.30 * 0.56 * 0.76 * float(surface_resolution *
+                                    surface_resolution *
+                                    surface_resolution));
+    float iso_value = max(0.05, expected_particles_per_cell * 0.42);
+
+    float corner_density[8];
+    vec3 corner_gradient[8];
+    for (int corner = 0; corner < 8; ++corner) {
+        ivec3 node = cube + corner_offsets[corner];
+        corner_density[corner] = density_at(node);
+        corner_gradient[corner] = density_gradient(node);
+    }
+
+    bool inside[8];
+    for (int corner = 0; corner < 8; ++corner) {
+        inside[corner] = corner_density[corner] >= iso_value;
+    }
+
+    int adjacency[24];
+    int degree[12];
+    for (int i = 0; i < 24; ++i) adjacency[i] = -1;
+    for (int i = 0; i < 12; ++i) degree[i] = 0;
+
+    for (int face = 0; face < 6; ++face) {
+        ivec4 corners = face_corners[face];
+        ivec4 edges = face_edges[face];
+        int crossing_edges[4];
+        int crossing_count = 0;
+        for (int side = 0; side < 4; ++side) {
+            int current_corner = corners[side];
+            int next_corner = corners[(side + 1) % 4];
+            if (inside[current_corner] != inside[next_corner]) {
+                crossing_edges[crossing_count++] = edges[side];
+            }
+        }
+
+        if (crossing_count == 2) {
+            connect_edges(crossing_edges[0], crossing_edges[1],
+                          adjacency, degree);
+        } else if (crossing_count == 4) {
+            float face_center_density = 0.25 * (
+                corner_density[corners.x] + corner_density[corners.y] +
+                corner_density[corners.z] + corner_density[corners.w]);
+            bool center_inside = face_center_density >= iso_value;
+            for (int corner = 0; corner < 4; ++corner) {
+                int corner_index = corners[corner];
+                if (inside[corner_index] != center_inside) {
+                    int previous_edge = edges[(corner + 3) % 4];
+                    int next_edge = edges[corner];
+                    connect_edges(previous_edge, next_edge,
+                                  adjacency, degree);
+                }
+            }
+        }
+    }
+
+    vec3 edge_position[12];
+    vec3 edge_normal[12];
+    bool edge_crosses[12];
+    for (int edge = 0; edge < 12; ++edge) {
+        ivec2 corners = edge_corners[edge];
+        int first_corner = corners.x;
+        int second_corner = corners.y;
+        edge_crosses[edge] =
+            inside[first_corner] != inside[second_corner];
+        if (!edge_crosses[edge]) continue;
+
+        float denominator =
+            corner_density[second_corner] - corner_density[first_corner];
+        float amount = abs(denominator) > 1e-8
+                           ? clamp((iso_value -
+                                    corner_density[first_corner]) /
+                                       denominator,
+                                   0.0, 1.0)
+                           : 0.5;
+        vec3 first_position =
+            (vec3(cube + corner_offsets[first_corner]) + 0.5) /
+            float(surface_resolution);
+        vec3 second_position =
+            (vec3(cube + corner_offsets[second_corner]) + 0.5) /
+            float(surface_resolution);
+        edge_position[edge] = mix(first_position, second_position, amount);
+        vec3 gradient = mix(corner_gradient[first_corner],
+                            corner_gradient[second_corner], amount);
+        edge_normal[edge] = length(gradient) > 1e-8
+                                ? -normalize(gradient)
+                                : vec3(0.0, 1.0, 0.0);
+        apply_wetting(edge_position[edge], edge_normal[edge]);
+    }
+
+    int loop_edges[12];
+    bool visited[12];
+    for (int edge = 0; edge < 12; ++edge) visited[edge] = false;
+    SurfaceVertex output_vertices[max_vertices_per_cube];
+    uint output_count = 0u;
+
+    for (int start = 0; start < 12; ++start) {
+        if (!edge_crosses[start] || visited[start] || degree[start] != 2) {
+            continue;
+        }
+
+        int loop_length = 0;
+        int previous = -1;
+        int current = start;
+        for (int step = 0; step < 12; ++step) {
+            if (current < 0 || visited[current]) break;
+            loop_edges[loop_length++] = current;
+            visited[current] = true;
+            int first_neighbor = adjacency[current * 2];
+            int second_neighbor = adjacency[current * 2 + 1];
+            int next = first_neighbor != previous
+                           ? first_neighbor
+                           : second_neighbor;
+            previous = current;
+            current = next;
+            if (current == start) break;
+        }
+
+        if (loop_length < 3 || current != start) continue;
+        for (int triangle = 1; triangle + 1 < loop_length; ++triangle) {
+            int triangle_edges[3] = int[3](
+                loop_edges[0], loop_edges[triangle],
+                loop_edges[triangle + 1]);
+            for (int vertex = 0; vertex < 3; ++vertex) {
+                int edge = triangle_edges[vertex];
+                output_vertices[output_count].position =
+                    vec4(edge_position[edge], 1.0);
+                output_vertices[output_count].normal =
+                    vec4(edge_normal[edge], 0.0);
+                output_count++;
+            }
+        }
+    }
+
+    if (output_count == 0u || output_count > max_vertices_per_cube) return;
+    uint base_vertex = atomicAdd(vertex_count, output_count);
+    for (uint vertex = 0u; vertex < output_count; ++vertex) {
+        surface_vertices[base_vertex + vertex] = output_vertices[vertex];
+    }
+}

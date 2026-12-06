@@ -1,0 +1,113 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+layout(std430, binding = 7) buffer GridCountBuffer {
+    uint grid_counts[];
+};
+
+layout(std430, binding = 14) buffer CellHeadBuffer {
+    uint cell_heads[];
+};
+
+layout(std430, binding = 15) writeonly buffer ParticleNextBuffer {
+    uint particle_next[];
+};
+
+layout(std430, binding = 16) writeonly buffer P2GWeightSumBuffer {
+    vec4 p2g_weight_sums[];
+};
+
+uint flatten(ivec3 cell) {
+    return uint(cell.x) +
+           uint(cell.y) * uint(params.grid_size_x) +
+           uint(cell.z) * uint(params.grid_size_x) *
+               uint(params.grid_size_y);
+}
+
+bool in_bounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(params.grid_size_x,
+                                    params.grid_size_y,
+                                    params.grid_size_z)));
+}
+
+bool is_solid_cell(ivec3 cell) {
+    return !in_bounds(cell) || cell_type[flatten(cell)] == 2u;
+}
+
+bool can_receive_weight(ivec3 cell, int axis) {
+    ivec3 neighbor = cell;
+    neighbor[axis] += 1;
+    return in_bounds(cell) && in_bounds(neighbor) &&
+           !is_solid_cell(cell) && !is_solid_cell(neighbor);
+}
+
+vec3 component_offset(int axis) {
+    if (axis == 0) return vec3(1.0, 0.5, 0.5);
+    if (axis == 1) return vec3(0.5, 1.0, 0.5);
+    return vec3(0.5, 0.5, 1.0);
+}
+
+void main() {
+    uint particle_index = gl_GlobalInvocationID.x;
+    if (particle_index >= params.particle_count) return;
+
+    vec3 position = particles[particle_index].position;
+    ivec3 bin_cell = ivec3(floor(position / params.grid_spacing));
+    if (!in_bounds(bin_cell)) return;
+
+    ivec3 occupancy_cell = bin_cell;
+    if (is_solid_cell(occupancy_cell)) {
+        float nearest_distance = 1e30;
+        occupancy_cell = ivec3(-1);
+        for (int z = -1; z <= 1; ++z) {
+            for (int y = -1; y <= 1; ++y) {
+                for (int x = -1; x <= 1; ++x) {
+                    ivec3 candidate = bin_cell + ivec3(x, y, z);
+                    if (is_solid_cell(candidate)) continue;
+                    vec3 center =
+                        (vec3(candidate) + vec3(0.5)) * params.grid_spacing;
+                    float distance_squared =
+                        dot(center - position, center - position);
+                    if (distance_squared < nearest_distance) {
+                        nearest_distance = distance_squared;
+                        occupancy_cell = candidate;
+                    }
+                }
+            }
+        }
+    }
+    if (!in_bounds(occupancy_cell)) return;
+
+    atomicAdd(grid_counts[flatten(occupancy_cell)], 1u);
+    uint previous_head = atomicExchange(cell_heads[flatten(bin_cell)],
+                                        particle_index);
+    particle_next[particle_index] = previous_head;
+
+    vec4 weight_sums = vec4(0.0);
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 grid_position =
+            position / params.grid_spacing - component_offset(axis);
+        ivec3 base_cell = ivec3(floor(grid_position));
+        vec3 fraction = fract(grid_position);
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec3 corner = ivec3(x, y, z);
+                    if (can_receive_weight(base_cell + corner, axis)) {
+                        weight_sums[axis] +=
+                            spatial_transfer_weight(fraction, corner);
+                    }
+                }
+            }
+        }
+    }
+    p2g_weight_sums[particle_index] = weight_sums;
+}

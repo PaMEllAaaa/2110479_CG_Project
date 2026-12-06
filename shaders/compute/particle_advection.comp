@@ -1,0 +1,41 @@
+#version 450
+
+// Advances sample particles on the GPU for the first simulation integration.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+struct Particle {
+    vec4 position;
+    vec4 velocity;
+};
+
+layout(std430, binding = 0) buffer ParticleBuffer {
+    Particle particles[];
+};
+
+layout(std430, binding = 1) readonly buffer SimulationParameters {
+    uint particle_count;
+    float dt;
+    float gravity;
+    float padding;
+} params;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= params.particle_count) return;
+
+    Particle particle = particles[index];
+    particle.velocity.y -= params.gravity * params.dt;
+    particle.position.xyz += particle.velocity.xyz * params.dt;
+
+    // Keep the preview particles inside a unit cube and reflect their velocity.
+    for (int axis = 0; axis < 3; ++axis) {
+        if (particle.position[axis] < 0.0) {
+            particle.position[axis] = 0.0;
+            particle.velocity[axis] = abs(particle.velocity[axis]);
+        } else if (particle.position[axis] > 1.0) {
+            particle.position[axis] = 1.0;
+            particle.velocity[axis] = -abs(particle.velocity[axis]);
+        }
+    }
+    particles[index] = particle;
+}

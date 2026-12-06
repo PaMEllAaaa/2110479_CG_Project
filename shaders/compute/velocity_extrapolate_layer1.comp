@@ -1,0 +1,4 @@
+#version 450
+// Velocity extrapolation, layer 1. See velocity_extrapolate.glsl.
+#define EXTRAPOLATION_LAYER 1
+#include "velocity_extrapolate.glsl"

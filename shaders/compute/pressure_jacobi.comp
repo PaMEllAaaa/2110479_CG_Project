@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 3) readonly buffer PressureReadBuffer {
+    float pressure_in[];
+};
+
+layout(std430, binding = 4) writeonly buffer PressureWriteBuffer {
+    float pressure_out[];
+};
+
+layout(std430, binding = 5) readonly buffer DivergenceBuffer {
+    float divergence[];
+};
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+layout(std430, binding = 13) readonly buffer GridWeightBuffer {
+    vec4 grid_weights[];
+};
+
+uint cellCount() {
+    return uint(params.grid_size_x) *
+           uint(params.grid_size_y) *
+           uint(params.grid_size_z);
+}
+
+int flatten(ivec3 cell) {
+    return cell.x +
+           cell.y * params.grid_size_x +
+           cell.z * params.grid_size_x * params.grid_size_y;
+}
+
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(
+               params.grid_size_x,
+               params.grid_size_y,
+               params.grid_size_z
+           )));
+}
+
+void accumulateNeighbor(
+    ivec3 neighbor,
+    uint current_index,
+    inout float pressure_sum,
+    inout float diagonal
+) {
+    if (!inBounds(neighbor)) return;
+
+    int neighbor_index = flatten(neighbor);
+    uint neighbor_type = cell_type[neighbor_index];
+    if (neighbor_type == 2u) return;
+
+    float coefficient = pressure_face_coefficient(
+        grid_weights[current_index].w,
+        grid_weights[neighbor_index].w);
+
+    if (neighbor_type == 1u) {
+        pressure_sum += coefficient * pressure_in[neighbor_index];
+        diagonal += coefficient;
+    } else if (neighbor_type == 0u) {
+        diagonal += coefficient;
+    }
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= cellCount()) return;
+
+    if (cell_type[index] != 1u ||
+        params.dt <= 0.0 ||
+        params.grid_spacing <= 0.0) {
+        pressure_out[index] = 0.0;
+        return;
+    }
+
+    uint plane_size = uint(params.grid_size_x) * uint(params.grid_size_y);
+    ivec3 cell = ivec3(
+        int(index % uint(params.grid_size_x)),
+        int((index / uint(params.grid_size_x)) % uint(params.grid_size_y)),
+        int(index / plane_size)
+    );
+
+    float pressure_sum = 0.0;
+    float diagonal = 0.0;
+
+    accumulateNeighbor(cell + ivec3(1, 0, 0), index, pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(1, 0, 0), index, pressure_sum, diagonal);
+    accumulateNeighbor(cell + ivec3(0, 1, 0), index, pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(0, 1, 0), index, pressure_sum, diagonal);
+    accumulateNeighbor(cell + ivec3(0, 0, 1), index, pressure_sum, diagonal);
+    accumulateNeighbor(cell - ivec3(0, 0, 1), index, pressure_sum, diagonal);
+
+    if (diagonal == 0.0) {
+        pressure_out[index] = 0.0;
+        return;
+    }
+
+    float rhs = divergence[index] *
+                params.grid_spacing * params.grid_spacing / params.dt;
+    pressure_out[index] = (pressure_sum - rhs) / diagonal;
+}

@@ -1,0 +1,630 @@
+{
+  "manifest_version": 1,
+  "experiment": "2026-12-05_particle_sweep_rtx4060",
+  "created": "2026-12-05T02:47:56+07:00",
+  "git": {
+    "commit": "cd6d79ab200a40ad8f6ebcca72a845cf2130ab9d",
+    "branch": "feat/pipeline",
+    "dirty": true,
+    "dirty_files": [],
+    "recorded": "backfilled"
+  },
+  "devices": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU"
+  ],
+  "command": "powershell -File run_particle_sweep.ps1: build\\Release\\cg_particle_preview.exe --benchmark-preview <50000|100000|250000|500000> 1800 <csv> 40 <standard|st-flip> surface; repeats 1-3 for every count with alternating method order (standard first in r1 and r3), then run_particle_sweep_extra.ps1 for the 250k standard r2 rerun and 500k repeats 4-6",
+  "params": {
+    "particles": "50000,100000,250000,500000",
+    "grid": "40",
+    "jacobi_iterations": "40",
+    "frames": "1800",
+    "warmup_frames": "120",
+    "fixed_dt": "1/60",
+    "repeats": "3",
+    "repeats_500k": "6",
+    "density_correction": "on",
+    "render_mode": "surface",
+    "resolution": "1920x1080"
+  },
+  "notes": [
+    "Build: commit cd6d79a plus uncommitted src/particle_preview.cpp changes (git.dirty_files). The 24 runs of repeats 1-3 (02:28-02:40 +07) used a build that adds only the '# vram_*' GPU-memory header lines. The 7 later runs (250k standard r2, 500k r4-r6, 02:45-02:53 +07) used a rebuild that also stops recording frames whose swapchain was out of date ('# skipped_out_of_date_frames=', 0 in all 7). Neither change touches the simulation or timing code.",
+    "250k standard r2 of the first pass recorded 1,200 of 1,800 frames with the previous frame's GPU timestamps (swapchain out of date from frame 600, so nothing was submitted). It was moved to incomplete/ (git-ignored) and rerun as raw/preview_1080p_n250000_r2_standard.csv. tools/summarize_particle_sweep.py drops any run with more than 1% repeated-timestamp frames.",
+    "500k got 3 extra repeats per method because P2G gather time differs between launches (4.2-11.7 ms, constant within a run), which made 3 repeats too noisy to compare the methods.",
+    "gpu_clocks.csv / gpu_clocks_extra.csv: nvidia-smi every 500 ms; GPU at P0 2.49-2.52 GHz during runs, max 67 C.",
+    "derived/ written by: python tools/summarize_particle_sweep.py results/2026-12-05_particle_sweep_rtx4060",
+    "derived/particle_sweep_throughput.csv (2026-12-05, later): particle throughput and effective memory bandwidth from the mean pass times, python tools/summarize_throughput.py results/2026-12-05_particle_sweep_rtx4060; see docs/st_flip_metrics_summary.md; regenerated 2026-12-05 with bandwidth model footprint-v2 (grid_normalize counts grid_weights as read-modify-write and cell_type as write-only)"
+  ],
+  "raw": [
+    {
+      "file": "raw/gpu_clocks.csv",
+      "bytes": 93482,
+      "sha256": "cbb678e6f5de93e7133b8b610dd8ceb707366887c343d7bc48108135d0503a4e",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "raw/gpu_clocks_extra.csv",
+      "bytes": 45807,
+      "sha256": "3c43673a98f760d53f32878b38b2938c15f66eea3dfc9a9ce83ad4d5904c21ff",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r1_st-flip.csv",
+      "bytes": 455440,
+      "sha256": "f08553cca7a79b4bb53dc31728db63abc753d6a22fa3191a9ba5ecd2437ba038",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87400448,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r1_standard.csv",
+      "bytes": 456428,
+      "sha256": "f6d0ba729e7f5f4d627dbfc677f367c192dff378d65e0c338d0511a5e0ea0c2c",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87400448,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r2_st-flip.csv",
+      "bytes": 454999,
+      "sha256": "ff6ab189c3656c737e561f2715c72257202a6f53584b096ab95d84fd14c84690",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87400448,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r2_standard.csv",
+      "bytes": 454230,
+      "sha256": "ea433ff55f2e4508227d1dae6a5a52d871074993d3b54813b59992fe9d7fef8e",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87400448,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r3_st-flip.csv",
+      "bytes": 453735,
+      "sha256": "410813986f72dd07cb81d6a8119cee3facdb707fc2133cc70b24b0037e1c3f32",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87400448,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n100000_r3_standard.csv",
+      "bytes": 454695,
+      "sha256": "cd861864b2df78d5c7e7c2040b04046596b1e2857240a85dbf19a4dab92086af",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "100000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=100000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=79950864,vram_app_host_visible_bytes=7557824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=296243200,vram_budget_host_usage_bytes=87416832,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:3200000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:400000;h0:1600000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r1_st-flip.csv",
+      "bytes": 455279,
+      "sha256": "3d316905bb6fc10c9b756c2904170895357cbcc629100e3593b2675ed97156f9",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=299782144,vram_budget_host_usage_bytes=92200960,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r1_standard.csv",
+      "bytes": 455703,
+      "sha256": "561cbdedd0e755f939ca48cece1688002f207c07876e4e43137cfb7cb078cbb9",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=299782144,vram_budget_host_usage_bytes=92200960,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r2_st-flip.csv",
+      "bytes": 455679,
+      "sha256": "38b75f53e38225d3583a7a3d57e21055e41dbb3b7afd6b880be50ae11bbe82eb",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=299782144,vram_budget_host_usage_bytes=92200960,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r2_standard.csv",
+      "bytes": 456008,
+      "sha256": "44041891b0f3f2a8ee2ea50b0cdbe8880922946ef494a361d2673e170ca25f7c",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=302927872,vram_budget_host_usage_bytes=94298112,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r3_st-flip.csv",
+      "bytes": 455937,
+      "sha256": "2b19811a6fde989ccbdb67e6bdcae4ec9eb4be983b23b4814c2d3b83355da53f",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=302927872,vram_budget_host_usage_bytes=95346688,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n250000_r3_standard.csv",
+      "bytes": 456983,
+      "sha256": "c83d5f6ea42bb13f12d5226a2457627a21cd779a0b77aec48b1287231357c1c4",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "250000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=250000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=82950864,vram_app_host_visible_bytes=12357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=302927872,vram_budget_host_usage_bytes=94314496,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:8000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:1000000;h0:4000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r1_st-flip.csv",
+      "bytes": 456378,
+      "sha256": "3a8185170ca07e0c48fb8f769df8a514d35bdb03f9a5f883f403ef77e25f7842",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r1_standard.csv",
+      "bytes": 457910,
+      "sha256": "ed9f8eb5ca4bc73fd4b85cd5f4c2ed3d1cf7344172ed6a6b7d5df807596fe235",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r2_st-flip.csv",
+      "bytes": 455788,
+      "sha256": "001c8757eba1b4bf4f6fe3921dcd493cc47d36992ead64b3b8aefae586910340",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r2_standard.csv",
+      "bytes": 460601,
+      "sha256": "f11d426e5afd5d1bccb73ae7b9003d8e4c268fd447c82ef52dba6f201e47c223",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102313984,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r3_st-flip.csv",
+      "bytes": 454161,
+      "sha256": "b4937689928cc7fb28e693af7746c1f289481c882bf3775045d161cfa3274fde",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102313984,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r3_standard.csv",
+      "bytes": 454710,
+      "sha256": "918a695d4e9a17671dc636ff7f3dac5f3c2b3b164b5401acc7a76f00e23818d7",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r4_st-flip.csv",
+      "bytes": 458711,
+      "sha256": "83dbfe65cafcd24b33e650aedafb8323db414cb95f7ff1bd53a3187f75a59f22",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r4_standard.csv",
+      "bytes": 456249,
+      "sha256": "1e36c3817cb6eb580bf7d81627cf5c01d5d64e8b32a8c571354b2a495d568788",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r5_st-flip.csv",
+      "bytes": 455793,
+      "sha256": "668ffaf8c8de826d92b06027bbef8b503c428d3b1e01235be8d4987cb8e4b923",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=103362560,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r5_standard.csv",
+      "bytes": 458084,
+      "sha256": "eafb6d75b1d68a152c8b3bbbb09132ba28c80727005aa295b6976c63135862b7",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102313984,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r6_st-flip.csv",
+      "bytes": 457405,
+      "sha256": "929ffd3d9fe15432308036e5a17b5a7b4b581522682dedd833408b6c20a31ba5",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n500000_r6_standard.csv",
+      "bytes": 458160,
+      "sha256": "9e186975c6b5ea2ea4ddb55c93d16352ecb16da5e4f3f9a5e9cc0c51a6957b2c",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "500000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=500000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=87950864,vram_app_host_visible_bytes=20357824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=307908608,vram_budget_host_usage_bytes=102297600,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:16000000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:2000000;h0:8000000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r1_st-flip.csv",
+      "bytes": 451885,
+      "sha256": "a130cd7398033b5eaf7dd830d1c3a9c5ab1f15842c12324f3c2500f122ac70ca",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=86863872,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r1_standard.csv",
+      "bytes": 451398,
+      "sha256": "defd46467172026395dbfd1f36b560c9a95f8be983da5e79f6d94c5d63cc0d8c",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=85815296,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r2_st-flip.csv",
+      "bytes": 452155,
+      "sha256": "42f5ef65968753bd531635cf0b7dfa3a69cf35c016ee88687dcb8b06b3bb7e84",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=85815296,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r2_standard.csv",
+      "bytes": 453864,
+      "sha256": "f923f5d3cb733cacd6420785fc90f28627b6aa361a816675e2d1f29e3386124a",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=86863872,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r3_st-flip.csv",
+      "bytes": 453011,
+      "sha256": "4f937f4d9c0654d132945f1311e9b6e2309e4d1cc77629533b4d4abcca92a152",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=st-flip,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=85815296,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    },
+    {
+      "file": "raw/preview_1080p_n50000_r3_standard.csv",
+      "bytes": 452249,
+      "sha256": "cabb1dedb0d7aaed09b1bc20986aea743ce4d76b910c57c05a94fdc8408b82e8",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "mode": "sustained-preview"
+      },
+      "header": [
+        "mode=sustained-preview,particle_count=50000,frames=1800,method=standard-flip-pic-baseline,render_mode=surface,grid=40x40x40,warmup_frames=120,fixed_dt=0.0166667,validation=disabled",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,resolution=1920x1080,pressure_iterations=40,validation_layer=off,validation_log=none",
+        "vram_app_device_local_bytes=78950864,vram_app_host_visible_bytes=5957824,vram_app_allocation_count=19,vram_budget_device_local_usage_bytes=295260160,vram_budget_host_usage_bytes=85815296,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h0:8847360;h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16;h1:5760"
+      ]
+    }
+  ],
+  "derived": [
+    {
+      "file": "derived/particle_sweep_passes.csv",
+      "bytes": 3006,
+      "sha256": "0b6cfd60629472dcf44000bceec0344bb2067d10b79b8acee259db31ea8887df",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/particle_sweep_runs.csv",
+      "bytes": 22739,
+      "sha256": "8b78d0ebeb3b2a9133ad46048a6e4b7b13d1a89edc96a4b1bc697990ea22e50c",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/particle_sweep_scaling.csv",
+      "bytes": 1852,
+      "sha256": "24ea7231aa93d751f05c7c2f44f9d56a82771654bbab8337c07d18f7fd9c1478",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/particle_sweep_summary.csv",
+      "bytes": 3606,
+      "sha256": "51d1455c1d56568482849462b751126d9debe8dc57f5b7c1e5648d77e692c631",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/particle_sweep_throughput.csv",
+      "bytes": 2451,
+      "sha256": "5312d4903720b36e9feb4d4debd32163ed5f737ed6e083f7972230c8293ca360",
+      "fields": {},
+      "header": []
+    }
+  ]
+}

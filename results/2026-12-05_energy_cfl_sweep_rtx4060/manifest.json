@@ -1,0 +1,523 @@
+{
+  "manifest_version": 1,
+  "experiment": "2026-12-05_energy_cfl_sweep_rtx4060",
+  "created": "2026-12-05T03:02:40+07:00",
+  "git": {
+    "commit": "53364961437f7080b4652a585edf6beaf29dd133",
+    "branch": "feat/pipeline",
+    "dirty": true,
+    "dirty_files": [
+      "src/particle_preview.cpp",
+      "tools/run_gpu_pair.py"
+    ]
+  },
+  "devices": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU"
+  ],
+  "command": [
+    "python.exe",
+    "tools/run_gpu_pair.py",
+    "--experiment",
+    "energy_cfl_sweep_rtx4060",
+    "--tag",
+    "energy",
+    "--target-cfl",
+    "1",
+    "2",
+    "5",
+    "8",
+    "10",
+    "--steps",
+    "420",
+    "220",
+    "120",
+    "120",
+    "120",
+    "--grid",
+    "40",
+    "--jacobi",
+    "40",
+    "--particles",
+    "50000",
+    "--repeats",
+    "2",
+    "--keep-going"
+  ],
+  "params": {
+    "particles": 50000,
+    "steps": [
+      420,
+      220,
+      120,
+      120,
+      120
+    ],
+    "target_cfl": [
+      1.0,
+      2.0,
+      5.0,
+      8.0,
+      10.0
+    ],
+    "grid": 40,
+    "jacobi_iterations": 40,
+    "repeats": 2,
+    "tag": "energy",
+    "methods": [
+      "standard",
+      "st-flip"
+    ],
+    "order": "alternating per repeat",
+    "require_gpu": "NVIDIA",
+    "failed_runs": []
+  },
+  "notes": [
+    "Ran on commit 5336496 plus uncommitted metric changes: src/particle_preview.cpp adds the energy, throughput and effective-bandwidth columns (no simulation change); tools/run_gpu_pair.py adds per-CFL --steps. dirty_files fixed by hand (the recorder cut the first character of the first path). Summary: docs/st_flip_metrics_summary.md",
+    "derived/ written by: python tools/summarize_energy.py results/2026-12-05_energy_cfl_sweep_rtx4060 --reference results/2026-12-05_energy_ref_rtx4060/raw/gpu_energy_ref_r1_standard.csv; regenerated 2026-12-05 after the review: mean_effective_bandwidth_GBps in energy_runs.csv and energy_summary.csv is rescaled from the raw footprint-v1 values to bandwidth model footprint-v2 (+0.5%); energy columns unchanged, raw/ untouched"
+  ],
+  "raw": [
+    {
+      "file": "raw/gpu_energy_cfl10_r1_st-flip.csv",
+      "bytes": 82526,
+      "sha256": "431c90f452143d898ee5c851ff449c7763d77c8323fe5c25d0543a723c1e4e3e",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "10"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=10,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl10_r1_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl10_r1_standard.csv",
+      "bytes": 80220,
+      "sha256": "f20e52040ea08b6af184463b9353e9ba1b2430971d64f110788e2ee4960e9947",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "10"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=10,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl10_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl10_r2_st-flip.csv",
+      "bytes": 82528,
+      "sha256": "5f6b58e574ff629d4b1509d557bcdcc7278bd2299654d69f160890fb2c0077ed",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "10"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=10,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl10_r2_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl10_r2_standard.csv",
+      "bytes": 80187,
+      "sha256": "efab2b76b314ec38f4f47163bb91503f98af8d6c812ef3fc84c117a0877fc4b6",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "10"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=10,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl10_r2_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl1_r1_st-flip.csv",
+      "bytes": 282375,
+      "sha256": "4f46c32495b6d6eace745050e43be6359ece4467d356daf94dc51688c08e209b",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "420",
+        "target_cfl": "1"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=420,method=st-flip,render_mode=surface",
+        "target_cfl=1,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl1_r1_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl1_r1_standard.csv",
+      "bytes": 274369,
+      "sha256": "c44df46d29e8125301e97cc2a2def57cef3f7626d9a0950e2562bf56208fa5ed",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "420",
+        "target_cfl": "1"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=420,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=1,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl1_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl1_r2_st-flip.csv",
+      "bytes": 282395,
+      "sha256": "f23212b7290c596be6c5130a059eda85d5202fa2791b282131ede7052f290111",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "420",
+        "target_cfl": "1"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=420,method=st-flip,render_mode=surface",
+        "target_cfl=1,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl1_r2_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl1_r2_standard.csv",
+      "bytes": 274672,
+      "sha256": "0509644b397ec90f484ea76f53ec1f4109c1d270bdc7f7beeda47ef1ecb64a66",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "420",
+        "target_cfl": "1"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=420,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=1,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl1_r2_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl2_r1_st-flip.csv",
+      "bytes": 148481,
+      "sha256": "7a8bc33c8bbb32712237cbc36ed6cd70a38919858a6ff72d1d5d681c8a1f6b28",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "220",
+        "target_cfl": "2"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=220,method=st-flip,render_mode=surface",
+        "target_cfl=2,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl2_r1_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl2_r1_standard.csv",
+      "bytes": 144327,
+      "sha256": "27a20d72b4d315fc01d8392742e1408f003b0bfae2caf52aff62eb76ed6a08f3",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "220",
+        "target_cfl": "2"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=220,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=2,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl2_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl2_r2_st-flip.csv",
+      "bytes": 148297,
+      "sha256": "8d5dd46789b99e563bcc1ec082352dcf6414624bf85f820f147167a73c1ee703",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "220",
+        "target_cfl": "2"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=220,method=st-flip,render_mode=surface",
+        "target_cfl=2,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl2_r2_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl2_r2_standard.csv",
+      "bytes": 144300,
+      "sha256": "486a05c24a157987f59aaeb81836a4f8ab372f71ee04214f2a4782b2f1fb5924",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "220",
+        "target_cfl": "2"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=220,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=2,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl2_r2_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl5_r1_st-flip.csv",
+      "bytes": 82362,
+      "sha256": "74dad2c85fcb546b89b94ad292d516c947add62a8109615d5285d881e1d81535",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl5_r1_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl5_r1_standard.csv",
+      "bytes": 80332,
+      "sha256": "d90d85459f0182f78a1b63ce8d30b967e06bfdbc23f8f86b8a9edee505fe4d12",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl5_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl5_r2_st-flip.csv",
+      "bytes": 82468,
+      "sha256": "1c7758962e51aa957fbf79890b778faee92a448af6d47d24c1b69a7bc1e26024",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl5_r2_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl5_r2_standard.csv",
+      "bytes": 80341,
+      "sha256": "6ac8b6e053e2301d7c441c7583e6b739904c7baa28e245a051ac1acc6c0517f4",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "5"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=5,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl5_r2_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl8_r1_st-flip.csv",
+      "bytes": 82520,
+      "sha256": "1f3ac04886c0f89b4096e60286667c85d3c422f82ee0884205cd2fd12769e8f2",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "8"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=8,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl8_r1_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl8_r1_standard.csv",
+      "bytes": 80349,
+      "sha256": "c628685345358f31dd20cdf4f16587948521b31fb81866e6c6722ab8f5401699",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "8"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=8,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl8_r1_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl8_r2_st-flip.csv",
+      "bytes": 82511,
+      "sha256": "45c232a32c660a0dfe680ffae51c1a133e90a48d9eb74eba1fbbc02ce3331b4a",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "st-flip",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "8"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=st-flip,render_mode=surface",
+        "target_cfl=8,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=st-flip,grid_v0=0.10773803,phase_field_v0=0.141829232,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl8_r2_st-flip.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    },
+    {
+      "file": "raw/gpu_energy_cfl8_r2_standard.csv",
+      "bytes": 80343,
+      "sha256": "00c886ba40f8f8ae4f4d702d6216f73f39fc7574f7a25fdc50bf199a4390fada",
+      "fields": {
+        "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "method": "standard-flip-pic-baseline",
+        "grid": "40x40x40",
+        "pressure_iterations": "40",
+        "particle_count": "50000",
+        "steps": "120",
+        "target_cfl": "8"
+      },
+      "header": [
+        "scene=3d-dam-break-with-cube-and-cone,domain=1x1x1,dam_block=0.12:0.42,0.12:0.68,0.12:0.88,cube_obstacle=0.72:0.88,0:0.16,0.12:0.28,cone_obstacle=center_xz:0.20:0.80,radius:0.12,base_y:0,height:0.32,grid=40x40x40,pressure_iterations=40,particle_count=50000,steps=120,method=standard-flip-pic-baseline,render_mode=surface",
+        "target_cfl=8,analytic_initial_volume=0.126502,volume_metric=particle-density-iso0.5(samples=80^3;kernel=poly6;radius=0.04;rest_density=N/analytic_initial_volume;walls=one_grid_cell),column_volume_metric=settled-layer-upper-bound(3x3-column-max-particle-height+half-rest-spacing;loss_vs_analytic_initial_volume),legacy_volume_metric=occupied-cell-density-estimate,divergence_metric=fluid-cell-rms-before-after-projection,energy_metric=particle-mean-per-unit-mass(potential_from_floor;kinetic_energy_loss=(E0-PE-KE)/(E0-PE);mechanical_energy_loss=(E0-E)/E0),bandwidth=footprint-model-over-gpu-time",
+        "device=NVIDIA GeForce RTX 4060 Laptop GPU,method=standard-flip-pic-baseline,grid_v0=0.10773803,phase_field_v0=0,fluid_volume_v0=0.124605469,density_correction=on,density_correction_iterations=20,validation_layer=active,validation_log=gpu_energy_cfl8_r2_standard.validation.log,energy_e0=3.69562831,energy_pe0=3.69562831",
+        "vram_app_device_local_bytes=70103504,vram_app_host_visible_bytes=5952064,vram_app_allocation_count=17,vram_budget_device_local_usage_bytes=85872640,vram_budget_host_usage_bytes=28479488,vram_budget_device_local_budget_bytes=7538212864,vram_device_local_heap_bytes=8343519232,vram_allocations=h1:1600000;h1:64;h1:1024000;h1:1024000;h1:1024000;h0:256000;h0:200000;h0:800000;h1:256000;h1:256000;h1:256000;h1:256000;h1:256000;h0:256000;h0:256000;h0:68335488;h0:16",
+        "bandwidth_model=footprint-v1,model_step_bytes=148432000,model_host_visible_bytes=145408000,model_device_local_bytes=3024000,model_p2g_bytes=9040000,model_grid_operations_bytes=9216000,model_pressure_solve_bytes=82432000,model_projection_bytes=12288000,model_g2p_bytes=5504000,model_advection_bytes=4480000,model_density_correction_bytes=25472000"
+      ]
+    }
+  ],
+  "derived": [
+    {
+      "file": "derived/energy_runs.csv",
+      "bytes": 6337,
+      "sha256": "c15e05af62cb3931adbc4bf6e2917d1a8be244858a2aaed94e1367594cd182e4",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/energy_summary.csv",
+      "bytes": 6164,
+      "sha256": "9f55e779be831004989bb6b2dcda7f8351212f3695e17aa09d9c1935f0dcf260",
+      "fields": {},
+      "header": []
+    },
+    {
+      "file": "derived/energy_timeseries.csv",
+      "bytes": 545240,
+      "sha256": "59695be166d20586cb274d03bc677f690f519931d365e5fe2ba0757ad504e7c5",
+      "fields": {},
+      "header": []
+    }
+  ]
+}

@@ -1,0 +1,209 @@
+#version 450
+
+// Include the common data structures (ParticleBuffer, SimParams, etc.)
+#include "common.glsl"
+#include "obstacles.glsl"
+
+// Define the workgroup size (256 particles per workgroup)
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+int gridIndex(ivec3 cell) {
+    return cell.x + cell.y * params.grid_size_x +
+           cell.z * params.grid_size_x * params.grid_size_y;
+}
+
+bool inGrid(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(params.grid_size_x,
+                                    params.grid_size_y,
+                                    params.grid_size_z)));
+}
+
+ivec3 faceAxisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
+
+vec3 faceComponentOffset(int axis) {
+    if (axis == 0) return vec3(1.0, 0.5, 0.5);
+    if (axis == 1) return vec3(0.5, 1.0, 0.5);
+    return vec3(0.5, 0.5, 1.0);
+}
+
+// Faces inside the grid. Faces touching a solid cell carry the solid's
+// velocity (zero, set by the projection), which enforces no-penetration.
+bool isSampledFace(ivec3 cell, int axis) {
+    return inGrid(cell) && inGrid(cell + faceAxisOffset(axis));
+}
+
+float faceVelocity(ivec3 cell, int axis) {
+    ivec3 neighbor = cell + faceAxisOffset(axis);
+    if (cell_type[gridIndex(cell)] == 2u ||
+        cell_type[gridIndex(neighbor)] == 2u) {
+        return 0.0;
+    }
+    return grid_velocities[gridIndex(cell)][axis];
+}
+
+// Trilinear sample of the projected, extrapolated MAC grid velocity.
+vec3 sampleGridVelocity(vec3 position, vec3 fallback) {
+    vec3 velocity = fallback;
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 grid_position =
+            position / params.grid_spacing - faceComponentOffset(axis);
+        ivec3 base_cell = ivec3(floor(grid_position));
+        vec3 fraction = fract(grid_position);
+        float total_weight = 0.0;
+        float value = 0.0;
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec3 cell = base_cell + ivec3(x, y, z);
+                    if (!isSampledFace(cell, axis)) continue;
+                    vec3 w = mix(vec3(1.0) - fraction, fraction,
+                                 vec3(x, y, z));
+                    float weight = w.x * w.y * w.z;
+                    value += faceVelocity(cell, axis) * weight;
+                    total_weight += weight;
+                }
+            }
+        }
+        if (total_weight > 1e-6) velocity[axis] = value / total_weight;
+    }
+    return velocity;
+}
+
+uint hash_value(uint value) {
+    value = ((value >> 16u) ^ value) * 0x7feb352du;
+    value = ((value >> 15u) ^ value) * 0x846ca68bu;
+    return (value >> 16u) ^ value;
+}
+
+void main() {
+    // 1. Get the current particle index from the global invocation ID
+    uint index = gl_GlobalInvocationID.x;
+
+    // (Optional) Prevent out-of-bounds access
+    if (index >= params.particle_count) return;
+
+    // 2. Fetch the particle's current position and velocity
+    vec3 pos = particles[index].position;
+    vec3 vel = particles[index].velocity;
+    float residual = particles[index].time_coord;
+    float actual_dt = params.dt;
+    if ((params.method & 1u) != 0u) {
+        float local_cfl = length(vel) * params.dt / params.grid_spacing;
+        float jitter_strength = smoothstep(0.0, 1.0, local_cfl);
+        uint random_bits = hash_value(index ^ (params.frame_count * 0x9e3779b9u));
+        float random_value = float(random_bits) / 4294967296.0;
+        float jitter = (random_value - 0.5) * jitter_strength * params.dt;
+        actual_dt = clamp(params.dt + residual + jitter,
+                          0.0, 2.0 * params.dt);
+        residual = params.dt + residual - actual_dt;
+    } else {
+        residual = 0.0;
+    }
+
+    // 3. Advect through the grid velocity field with third-order Runge-Kutta
+    // (Ralston), sub-stepping so each sub-step moves at most one cell
+    // (local CFL <= 1).
+    vec3 next_pos = pos;
+    float advection_speed =
+        max(length(vel), length(sampleGridVelocity(pos, vel)));
+    float requested_substeps =
+        ceil(advection_speed * abs(actual_dt) /
+             max(params.grid_spacing, 1e-6));
+    int substep_count = clamp(int(requested_substeps), 1, 128);
+    float substep_dt = actual_dt / float(substep_count);
+
+    // Keep particles in the non-solid interior cells of the simulation grid.
+    float epsilon = 0.001;
+    float boundary_offset = params.grid_spacing + epsilon;
+    vec3 min_bounds = vec3(boundary_offset);
+    vec3 max_bounds = vec3(
+        float(params.grid_size_x) * params.grid_spacing - boundary_offset,
+        float(params.grid_size_y) * params.grid_spacing - boundary_offset,
+        float(params.grid_size_z) * params.grid_spacing - boundary_offset
+    );
+
+    for (int substep = 0; substep < substep_count; ++substep) {
+        vec3 k1 = sampleGridVelocity(next_pos, vel);
+        vec3 k2 = sampleGridVelocity(next_pos + 0.5 * substep_dt * k1, k1);
+        vec3 k3 = sampleGridVelocity(next_pos + 0.75 * substep_dt * k2, k2);
+        next_pos += substep_dt * (2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0;
+        next_pos = clamp(next_pos, min_bounds, max_bounds);
+
+        if (next_pos.x <= min_bounds.x || next_pos.x >= max_bounds.x) {
+            vel.x = 0.0;
+        }
+        if (next_pos.y <= min_bounds.y || next_pos.y >= max_bounds.y) {
+            vel.y = 0.0;
+        }
+        if (next_pos.z <= min_bounds.z || next_pos.z >= max_bounds.z) {
+            vel.z = 0.0;
+        }
+
+        if (insideCube(next_pos)) {
+            float distance_to_face = cube_max.x - next_pos.x;
+            vec3 normal = vec3(1.0, 0.0, 0.0);
+            float distance = next_pos.x - cube_min.x;
+            if (distance < distance_to_face) {
+                distance_to_face = distance;
+                normal = vec3(-1.0, 0.0, 0.0);
+            }
+            distance = cube_max.y - next_pos.y;
+            if (distance < distance_to_face) {
+                distance_to_face = distance;
+                normal = vec3(0.0, 1.0, 0.0);
+            }
+            distance = next_pos.y - cube_min.y;
+            if (distance < distance_to_face) {
+                distance_to_face = distance;
+                normal = vec3(0.0, -1.0, 0.0);
+            }
+            distance = next_pos.z - cube_min.z;
+            if (distance < distance_to_face) {
+                distance_to_face = distance;
+                normal = vec3(0.0, 0.0, -1.0);
+            }
+            distance = cube_max.z - next_pos.z;
+            if (distance < distance_to_face) {
+                distance_to_face = distance;
+                normal = vec3(0.0, 0.0, 1.0);
+            }
+            next_pos += normal * (distance_to_face + epsilon);
+            float inward_speed = dot(vel, normal);
+            if (inward_speed < 0.0) vel -= inward_speed * normal;
+        }
+
+        if (insideCone(next_pos)) {
+            vec2 radial = next_pos.xz - cone_center;
+            float radial_distance = length(radial);
+            vec2 radial_direction =
+                radial_distance > 1e-6 ? radial / radial_distance
+                                       : vec2(1.0, 0.0);
+            float local_height = next_pos.y - cone_base_y;
+            float radius_at_height =
+                cone_radius * (1.0 - local_height / cone_height);
+            float cone_slope = cone_radius / cone_height;
+            vec3 normal = normalize(vec3(radial_direction.x, cone_slope,
+                                         radial_direction.y));
+            float penetration =
+                (radius_at_height - radial_distance) /
+                sqrt(1.0 + cone_slope * cone_slope);
+            next_pos += normal * (penetration + epsilon);
+            float inward_speed = dot(vel, normal);
+            if (inward_speed < 0.0) vel -= inward_speed * normal;
+        }
+    }
+
+    // 6. Write the updated position and velocity back to the global buffer
+    particles[index].position = next_pos;
+    particles[index].velocity = vel;
+    particles[index].time_coord = residual;
+}

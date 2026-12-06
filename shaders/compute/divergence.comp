@@ -1,0 +1,83 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 5) buffer DivergenceBuffer {
+    float divergence[];
+};
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+uint cellCount() {
+    return uint(params.grid_size_x) *
+           uint(params.grid_size_y) *
+           uint(params.grid_size_z);
+}
+
+int flatten(ivec3 cell) {
+    return cell.x +
+           cell.y * params.grid_size_x +
+           cell.z * params.grid_size_x * params.grid_size_y;
+}
+
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(
+               params.grid_size_x,
+               params.grid_size_y,
+               params.grid_size_z
+           )));
+}
+
+ivec3 axisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
+
+float componentVelocity(ivec3 cell, int axis) {
+    ivec3 neighbor = cell + axisOffset(axis);
+    if (!inBounds(cell) || !inBounds(neighbor)) return 0.0;
+    int index = flatten(cell);
+    uint current_type = cell_type[index];
+    uint neighbor_type = cell_type[flatten(neighbor)];
+    if (current_type == 2u || neighbor_type == 2u ||
+        (current_type == 0u && neighbor_type == 0u)) {
+        return 0.0;
+    }
+    return grid_velocities[index][axis];
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= cellCount()) return;
+
+    if (cell_type[index] != 1u || params.grid_spacing <= 0.0) {
+        divergence[index] = 0.0;
+        return;
+    }
+
+    uint plane_size = uint(params.grid_size_x) * uint(params.grid_size_y);
+    ivec3 cell = ivec3(
+        int(index % uint(params.grid_size_x)),
+        int((index / uint(params.grid_size_x)) % uint(params.grid_size_y)),
+        int(index / plane_size)
+    );
+
+    ivec3 x_offset = ivec3(1, 0, 0);
+    ivec3 y_offset = ivec3(0, 1, 0);
+    ivec3 z_offset = ivec3(0, 0, 1);
+    float inverse_h = 1.0 / params.grid_spacing;
+
+    divergence[index] =
+        (componentVelocity(cell, 0) -
+         componentVelocity(cell - x_offset, 0) +
+         componentVelocity(cell, 1) -
+         componentVelocity(cell - y_offset, 1) +
+         componentVelocity(cell, 2) -
+         componentVelocity(cell - z_offset, 2)) * inverse_h;
+}

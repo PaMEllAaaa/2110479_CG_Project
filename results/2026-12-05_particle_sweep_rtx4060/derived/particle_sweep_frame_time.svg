@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" font-family="sans-serif" font-size="12">
+<rect width="640" height="400" fill="white"/>
+<text x="70" y="22" font-size="14">1080p GPU frame time vs particle count (40^3 grid)</text>
+<line x1="70" y1="345" x2="490" y2="345" stroke="#444"/>
+<line x1="70" y1="40" x2="70" y2="345" stroke="#444"/>
+<text x="280.0" y="388" text-anchor="middle">particles (thousands)</text>
+<text x="16" y="192.5" text-anchor="middle" transform="rotate(-90 16 192.5)">mean GPU frame time (ms)</text>
+<text x="64" y="349.0" text-anchor="end">0</text>
+<line x1="70" y1="345.0" x2="490" y2="345.0" stroke="#eee"/>
+<text x="70.0" y="363" text-anchor="middle">50</text>
+<text x="64" y="272.8" text-anchor="end">6.19</text>
+<line x1="70" y1="268.8" x2="490" y2="268.8" stroke="#eee"/>
+<text x="175.0" y="363" text-anchor="middle">162</text>
+<text x="64" y="196.5" text-anchor="end">12.4</text>
+<line x1="70" y1="192.5" x2="490" y2="192.5" stroke="#eee"/>
+<text x="280.0" y="363" text-anchor="middle">275</text>
+<text x="64" y="120.2" text-anchor="end">18.6</text>
+<line x1="70" y1="116.2" x2="490" y2="116.2" stroke="#eee"/>
+<text x="385.0" y="363" text-anchor="middle">388</text>
+<text x="64" y="44.0" text-anchor="end">24.8</text>
+<line x1="70" y1="40.0" x2="490" y2="40.0" stroke="#eee"/>
+<text x="490.0" y="363" text-anchor="middle">500</text>
+<polyline points="70.0,247.2 116.7,227.4 256.7,165.6 490.0,42.3" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="70.0" cy="247.2" r="4" fill="#2a6fdb"/>
+<circle cx="116.7" cy="227.4" r="4" fill="#2a6fdb"/>
+<circle cx="256.7" cy="165.6" r="4" fill="#2a6fdb"/>
+<circle cx="490.0" cy="42.3" r="4" fill="#2a6fdb"/>
+<rect x="505" y="39" width="10" height="10" fill="#2a6fdb"/>
+<text x="520" y="48">ST-FLIP</text>
+<polyline points="70.0,249.1 116.7,228.3 256.7,168.4 490.0,40.0" fill="none" stroke="#d9542b" stroke-width="2"/>
+<circle cx="70.0" cy="249.1" r="4" fill="#d9542b"/>
+<circle cx="116.7" cy="228.3" r="4" fill="#d9542b"/>
+<circle cx="256.7" cy="168.4" r="4" fill="#d9542b"/>
+<circle cx="490.0" cy="40.0" r="4" fill="#d9542b"/>
+<rect x="505" y="55" width="10" height="10" fill="#d9542b"/>
+<text x="520" y="64">Standard FLIP</text>
+<polyline points="70.0,140.6 490.0,140.6" fill="none" stroke="#2f9e5b" stroke-width="2"/>
+<circle cx="70.0" cy="140.6" r="4" fill="#2f9e5b"/>
+<circle cx="490.0" cy="140.6" r="4" fill="#2f9e5b"/>
+<rect x="505" y="71" width="10" height="10" fill="#2f9e5b"/>
+<text x="520" y="80">16.6 ms budget</text>
+</svg>

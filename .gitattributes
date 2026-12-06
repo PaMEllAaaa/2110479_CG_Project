@@ -1,0 +1,4 @@
+# Raw benchmark CSVs are stored byte-for-byte (no line-ending conversion) so
+# the SHA-256 values in each manifest.json stay valid after checkout.
+results/**/*.csv -text -diff linguist-generated
+results/**/manifest.json text eol=lf linguist-generated

@@ -1,0 +1,86 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 3) readonly buffer PressureBuffer {
+    float pressure[];
+};
+
+layout(std430, binding = 6) readonly buffer CellTypeBuffer {
+    uint cell_type[];
+};
+
+layout(std430, binding = 13) readonly buffer GridWeightBuffer {
+    vec4 grid_weights[];
+};
+
+uint cellCount() {
+    return uint(params.grid_size_x) *
+           uint(params.grid_size_y) *
+           uint(params.grid_size_z);
+}
+
+int flatten(ivec3 cell) {
+    return cell.x +
+           cell.y * params.grid_size_x +
+           cell.z * params.grid_size_x * params.grid_size_y;
+}
+
+bool inBounds(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) &&
+           all(lessThan(cell, ivec3(
+               params.grid_size_x,
+               params.grid_size_y,
+               params.grid_size_z
+           )));
+}
+
+ivec3 axisOffset(int axis) {
+    if (axis == 0) return ivec3(1, 0, 0);
+    if (axis == 1) return ivec3(0, 1, 0);
+    return ivec3(0, 0, 1);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= cellCount()) return;
+    if (params.dt <= 0.0 || params.grid_spacing <= 0.0) return;
+
+    uint plane_size = uint(params.grid_size_x) * uint(params.grid_size_y);
+    ivec3 cell = ivec3(
+        int(index % uint(params.grid_size_x)),
+        int((index / uint(params.grid_size_x)) % uint(params.grid_size_y)),
+        int(index / plane_size)
+    );
+
+    for (int axis = 0; axis < 3; ++axis) {
+        ivec3 neighbor = cell + axisOffset(axis);
+        if (!inBounds(neighbor)) {
+            grid_velocities[index][axis] = 0.0;
+            continue;
+        }
+
+        int neighbor_index = flatten(neighbor);
+        uint current_type = cell_type[index];
+        uint neighbor_type = cell_type[neighbor_index];
+        if (current_type == 2u || neighbor_type == 2u ||
+            (current_type == 0u && neighbor_type == 0u)) {
+            grid_velocities[index][axis] = 0.0;
+            continue;
+        }
+
+        float current_pressure =
+            current_type == 1u ? pressure[index] : 0.0;
+        float neighbor_pressure =
+            neighbor_type == 1u ? pressure[neighbor_index] : 0.0;
+        float coefficient = pressure_face_coefficient(
+            grid_weights[index].w,
+            grid_weights[neighbor_index].w);
+        grid_velocities[index][axis] -=
+            params.dt * coefficient *
+            (neighbor_pressure - current_pressure) /
+            params.grid_spacing;
+    }
+}
