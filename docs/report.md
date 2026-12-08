@@ -20,8 +20,8 @@ are on one NVIDIA GeForce RTX 4060 Laptop GPU.
 ## Abstract
 
 We implement a 3D FLIP fluid solver entirely on the GPU with Vulkan 1.3
-compute shaders, and a spatiotemporal variant (ST-FLIP) inspired by the
-HM 2026 paper, which adds temporal jitter, one-sided temporal P2G weights,
+compute shaders, and a spatiotemporal variant (ST-FLIP) inspired by
+Braun et al. (2026) [1], which adds temporal jitter, one-sided temporal P2G weights,
 normalized poly6 transfer weights and phase-dependent pressure coefficients.
 Both methods run the same 3D dam-break scene with a cube and a cone obstacle
 and are evaluated with a repeatable benchmark harness on an RTX 4060 Laptop
@@ -52,7 +52,7 @@ ST-FLIP loses 2–4 points less than Standard FLIP.
 ## 1. Introduction and goals
 
 FLIP solvers are limited by the time step: large CFL numbers make standard
-FLIP lose volume and become unstable. ST-FLIP treats particle-to-grid transfer
+FLIP lose volume and flow detail. ST-FLIP [1] treats particle-to-grid transfer
 in space *and* time, so that a simulation can take larger steps while keeping
 density and volume close to a small-step reference. The goal of the project is
 to test whether this holds in a real-time GPU implementation.
@@ -174,7 +174,7 @@ The ST branch shares every pass with Standard FLIP and changes:
 
 Three ablations are selectable: temporal only, ST without phase, and
 linear-space phase. This is a paper-inspired prototype, not a validated
-reproduction of the paper.
+reproduction of the paper [1].
 
 ---
 
@@ -338,7 +338,7 @@ about 4.5–7× slower than the 1080p preview); ratios are comparable.
 
 ![Rate-stability curves: target CFL (and mean dt) vs volume loss at 3 s, settled volume loss, and mean GPU step time, Standard FLIP vs ST-FLIP](../results/2026-12-04_cfl_sweep_rtx4060/derived/rate_stability.svg)
 
-*Figure 5.3. Rate stability across target CFL 1–10 (mean dt over the first
+*Figure 4. Rate stability across target CFL 1–10 (mean dt over the first
 3 s under each tick). (a) Volume loss at t = 3 s, (b) settled volume loss,
 (c) mean GPU step time. Mean of 2 repeats, whiskers show min–max; all 20 runs
 stable. The two methods track each other up to CFL 5; above it Standard
@@ -665,6 +665,15 @@ uncommitted metric columns). Write-up: `docs/st_flip_metrics_summary.md`.
 | Napas Ruttanapunyagorn | Pressure Solver & Evaluation/Experiment Lead | Pressure solver (divergence, Jacobi, projection, extrapolation), CPU reference tests, benchmark harness and experiment layout, volume metric, density correction, validation counter, Jacobi and volume studies |
 | Pumwaree Pipithsuksunt | ST-FLIP Compute & Particle Transfers | Shared particle and grid structs (`common.glsl`), first P2G, G2P and advection compute shaders, spatiotemporal jittered sampling in the time dimension for P2G, frame counter for per-frame hashing |
 | Siripudsorn Raksutakan | Vulkan Architecture & Dynamic Pipeline | Vulkan instance, device and compute setup with the smoke test, particle preview window and point rendering, first GPU advection check, integration of the GPU FLIP compute passes (grid clear, normalize, P2G, G2P, advection) with the renderer |
+
+---
+
+## References
+
+[1] B. Braun, R. Winchenbach, J. Bender and N. Thuerey. 2026. Spatiotemporal
+FLIP for Fast Free-Surface and Two-Phase Simulation With Very Large Time
+Steps. *ACM Transactions on Graphics* 45, 4, Article 76 (July 2026).
+<https://doi.org/10.1145/3811289>
 
 ---
 
